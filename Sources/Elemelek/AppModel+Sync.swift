@@ -74,6 +74,8 @@ extension AppModel {
         syncLifecycleTask = nil
         syncSteadyTask?.cancel()
         syncSteadyTask = nil
+        syncWakeTask?.cancel()
+        syncWakeTask = nil
         syncStateHandles.forEach { $0.cancel() }
         syncStateHandles = []
         let ws = NSWorkspace.shared.notificationCenter
@@ -123,6 +125,12 @@ extension AppModel {
     private func handleDidWake() {
         Log.sync.notice("system woke up; restarting sync")
         perform(syncRecovery.didWake())
+        syncWakeTask?.cancel()
+        syncWakeTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(SyncRecovery.wakeGraceMilliseconds))
+            guard !Task.isCancelled else { return }
+            self?.syncRecovery.wakeSettled()
+        }
     }
 
     private func handleNetworkUnsatisfied() {

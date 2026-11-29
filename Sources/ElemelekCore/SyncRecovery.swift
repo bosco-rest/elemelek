@@ -42,6 +42,10 @@ public struct SyncRecovery: Equatable, Sendable {
     public private(set) var reachableFailures = 0
     /// What the network path monitor last reported; assumed up until it says otherwise.
     public private(set) var networkUp = true
+    /// Just woken: the path monitor can still call the network satisfied before Wi-Fi is really back, so failures
+    /// do not count towards expiry until `wakeSettled()` (after `wakeGraceMilliseconds`) or a steady run.
+    public private(set) var wakeGrace = false
+    public static let wakeGraceMilliseconds = 30_000
     public private(set) var sleeping = false
     /// A session expiry was asked for and has not run yet: the next restart, however it comes, carries it.
     public private(set) var expiryDue = false
@@ -60,7 +64,7 @@ public struct SyncRecovery: Equatable, Sendable {
             consecutiveFailures += 1
             let shift = min(consecutiveFailures - 1, 5)
             let delay = min(Self.maxDelayMilliseconds, 1_000 << shift)
-            if networkUp {
+            if networkUp, !wakeGrace {
                 reachableFailures += 1
                 if reachableFailures % Self.expireEveryFailures == 0 { expiryDue = true }
             }
@@ -75,6 +79,7 @@ public struct SyncRecovery: Equatable, Sendable {
         guard state == .running else { return }
         consecutiveFailures = 0
         reachableFailures = 0
+        wakeGrace = false
         expiryDue = false
     }
 
@@ -95,7 +100,13 @@ public struct SyncRecovery: Equatable, Sendable {
         sleeping = false
         consecutiveFailures = 0
         reachableFailures = 0
+        wakeGrace = true
         return .restart(afterMilliseconds: 0, expireSessions: expiryDue)
+    }
+
+    /// The grace after waking is over: failures count towards expiry again.
+    public mutating func wakeSettled() {
+        wakeGrace = false
     }
 
     /// Called when the network path stops being satisfied: failures from now on do not count towards expiry.

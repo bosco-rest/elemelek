@@ -101,6 +101,7 @@ final class AppModel {
     /// Whether `syncLifecycleTask` is a restart (which sync running again makes moot) rather than a stop.
     var syncLifecycleRestarts = false
     var syncSteadyTask: Task<Void, Never>?
+    var syncWakeTask: Task<Void, Never>?
     /// Bumped on every setup and teardown; a state callback from an older generation is dropped.
     var syncGeneration = 0
     var syncObservers: [NSObjectProtocol] = []

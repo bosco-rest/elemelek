@@ -125,4 +125,18 @@ import Testing
         #expect(r.syncStateChanged(.error) == .restart(afterMilliseconds: 30_000, expireSessions: false))
         #expect(r.syncStateChanged(.error) == .restart(afterMilliseconds: 30_000, expireSessions: true))
     }
+
+    /// Right after waking the path monitor may still say "satisfied" before Wi-Fi is back: no expiry then.
+    @Test func failuresJustAfterWakeDoNotExpire() {
+        var r = SyncRecovery()
+        _ = r.willSleep()
+        _ = r.didWake()
+        #expect(r.syncStateChanged(.error) == .restart(afterMilliseconds: 1_000, expireSessions: false))
+        #expect(r.syncStateChanged(.error) == .restart(afterMilliseconds: 2_000, expireSessions: false))
+        #expect(r.syncStateChanged(.error) == .restart(afterMilliseconds: 4_000, expireSessions: false))
+        r.wakeSettled()
+        #expect(r.syncStateChanged(.error) == .restart(afterMilliseconds: 8_000, expireSessions: false))
+        #expect(r.syncStateChanged(.error) == .restart(afterMilliseconds: 16_000, expireSessions: false))
+        #expect(r.syncStateChanged(.error) == .restart(afterMilliseconds: 30_000, expireSessions: true))
+    }
 }
