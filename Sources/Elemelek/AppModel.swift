@@ -95,7 +95,14 @@ final class AppModel {
     var handles: [Any] = []
     var syncRecovery = SyncRecovery()
     var syncStateHandles: [TaskHandle] = []
-    var syncRestartTask: Task<Void, Never>?
+    /// The last start/stop/restart asked of `SyncService`; the next one cancels it and waits for it to finish, so
+    /// the SDK sees them in the order they were asked (a wake's start never lands before the sleep's stop).
+    var syncLifecycleTask: Task<Void, Never>?
+    /// Whether `syncLifecycleTask` is a restart (which sync running again makes moot) rather than a stop.
+    var syncLifecycleRestarts = false
+    var syncSteadyTask: Task<Void, Never>?
+    /// Bumped on every setup and teardown; a state callback from an older generation is dropped.
+    var syncGeneration = 0
     var syncObservers: [NSObjectProtocol] = []
     var pathMonitor: NWPathMonitor?
 
@@ -158,7 +165,7 @@ final class AppModel {
         AvatarStore.shared.client = c
         Task { myAvatar = await Log.session.attempt("load own avatar") { try await c.avatarUrl() } ?? nil }
         do {
-            let sync = try await c.syncService().withOfflineMode().finish()
+            let sync = try await c.syncService().finish()
             syncService = sync
             let service = sync.roomListService()
             roomListService = service

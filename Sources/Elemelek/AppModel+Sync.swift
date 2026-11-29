@@ -32,14 +32,17 @@ extension AppModel {
     /// (both room-list and encryption loops) recovers automatically instead of stopping silently until restart.
     func setUpSyncLifecycle(sync: SyncService, roomListService: RoomListService) {
         tearDownSyncLifecycle()
-        syncRecovery = SyncRecovery()
+        let gen = syncGeneration
 
         syncStateHandles = [
             sync.state(listener: SyncStateListener { [weak self] state in
-                Task { @MainActor in self?.handleSyncState(SyncRecovery.State(state)) }
+                Task { @MainActor in
+                    guard let self, self.syncGeneration == gen else { return }
+                    self.handleSyncState(SyncRecovery.State(state))
+                }
             }),
-            roomListService.state(listener: RoomListStateSink { [weak self] state in
-                Task { @MainActor in self?.handleRoomListState(state) }
+            roomListService.state(listener: RoomListStateSink { state in
+                Task { @MainActor in Self.logRoomListState(state) }
             }),
         ]
 
@@ -56,15 +59,21 @@ extension AppModel {
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
             guard path.status == .satisfied else { return }
-            Task { @MainActor in self?.handleNetworkSatisfied() }
+            Task { @MainActor in
+                guard let self, self.syncGeneration == gen else { return }
+                self.handleNetworkSatisfied()
+            }
         }
         monitor.start(queue: DispatchQueue(label: "rest.bosco.elemelek.network"))
         pathMonitor = monitor
     }
 
     func tearDownSyncLifecycle() {
-        syncRestartTask?.cancel()
-        syncRestartTask = nil
+        syncGeneration += 1
+        syncLifecycleTask?.cancel()
+        syncLifecycleTask = nil
+        syncSteadyTask?.cancel()
+        syncSteadyTask = nil
         syncStateHandles.forEach { $0.cancel() }
         syncStateHandles = []
         let ws = NSWorkspace.shared.notificationCenter
@@ -82,10 +91,14 @@ extension AppModel {
         case .idle, .running, .offline:
             Log.sync.notice("sync service state: \(state.rawValue, privacy: .public)")
         }
+        if state != .running {
+            syncSteadyTask?.cancel()
+            syncSteadyTask = nil
+        }
         perform(syncRecovery.syncStateChanged(state))
     }
 
-    private func handleRoomListState(_ state: RoomListServiceState) {
+    private static func logRoomListState(_ state: RoomListServiceState) {
         let label = switch state {
         case .initial: "initial"
         case .settingUp: "settingUp"
@@ -120,41 +133,66 @@ extension AppModel {
         perform(action)
     }
 
+    /// The SDK disables a room's send queue after a recoverable send error (no network, a server hiccup) and
+    /// leaves it disabled; without this, a message written during an outage would stay unsent after sync is back.
+    private func enableSendQueues() {
+        guard let client else { return }
+        Task { await client.enableAllSendQueues(enable: true) }
+    }
+
+    /// Runs `body` after the previous lifecycle call has finished, cancelling it first: an FFI call already under
+    /// way cannot be cancelled, so waiting for it keeps the SDK seeing start, stop and expiry in the order asked.
+    private func enqueueLifecycle(restart: Bool, _ body: @escaping @MainActor (SyncService) async -> Void) {
+        guard let sync = syncService else { return }
+        let previous = syncLifecycleTask
+        previous?.cancel()
+        syncLifecycleRestarts = restart
+        syncLifecycleTask = Task { [weak self] in
+            await previous?.value
+            guard !Task.isCancelled, let self, self.syncService === sync else { return }
+            await body(sync)
+        }
+    }
+
     private func perform(_ action: SyncRecovery.Action) {
         switch action {
         case .none:
             break
         case .stop:
-            syncRestartTask?.cancel()
-            syncRestartTask = nil
-            guard let sync = syncService else { return }
-            Task { await sync.stop() }
+            enqueueLifecycle(restart: false) { sync in await sync.stop() }
         case .resubscribe:
-            // A restart still waiting must not expire the sessions of a sync that is running again.
-            syncRestartTask?.cancel()
-            syncRestartTask = nil
-            // Sync came back on its own (or a restart landed). The open room's subscription lives in the sliding
-            // sync instance and survives a restart, but the call that set it may have failed while sync was down.
+            // A restart still waiting must not expire the sessions of a sync that is running again. Only a
+            // restart: a stop queued for sleep behind the start that got here must still run.
+            if syncLifecycleRestarts { syncLifecycleTask?.cancel() }
+            // The open room's subscription lives in the sliding sync instance and survives a restart, but the
+            // call that set it may have failed while sync was down.
             if selectedRoomID != nil {
                 Task { await subscribeToOpenRoom() }
             }
-        case .restartNow:
-            syncRestartTask?.cancel()
-            syncRestartTask = nil
-            guard let sync = syncService else { return }
-            // Reaching `.running` resubscribes the open room (see `.resubscribe`).
-            syncRestartTask = Task { await sync.start() }
+            enableSendQueues()
+            syncSteadyTask?.cancel()
+            syncSteadyTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(SyncRecovery.steadyAfterMilliseconds))
+                guard !Task.isCancelled, let self else { return }
+                if self.syncRecovery.consecutiveFailures > 0 {
+                    Log.sync.notice("sync stayed running; forgetting \(self.syncRecovery.consecutiveFailures, privacy: .public) failures")
+                }
+                self.syncRecovery.runningSteadily()
+            }
         case .restart(let delayMs, let expireSessions):
-            syncRestartTask?.cancel()
-            guard let sync = syncService else { return }
             Log.sync.notice("scheduling sync restart in \(delayMs, privacy: .public)ms (expireSessions: \(expireSessions, privacy: .public))")
-            syncRestartTask = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(delayMs))
-                guard !Task.isCancelled, self?.syncService === sync else { return }
+            enqueueLifecycle(restart: true) { [weak self] sync in
+                if delayMs > 0 {
+                    try? await Task.sleep(for: .milliseconds(delayMs))
+                    guard !Task.isCancelled else { return }
+                }
                 if expireSessions {
                     Log.sync.notice("expiring sliding sync sessions before restart")
+                    // Not cancellable once under way: it stops sync, expires, and leaves sync stopped.
                     await sync.expireSessions()
-                    guard !Task.isCancelled, self?.syncService === sync else { return }
+                    self?.syncRecovery.sessionsExpired()
+                    // Overtaken while expiring: whatever was asked next (another restart, a stop) decides.
+                    guard !Task.isCancelled else { return }
                 }
                 await sync.start()
             }

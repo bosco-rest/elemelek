@@ -2,14 +2,9 @@ import Testing
 @testable import ElemelekCore
 
 @Suite struct SyncRecoveryTests {
-    @Test func transitioningToRunningResubscribesAndResetsFailures() {
+    @Test func enteringRunningResubscribesOnce() {
         var r = SyncRecovery()
-        #expect(r.syncStateChanged(.error) == .restart(afterMilliseconds: 1_000, expireSessions: false))
-        #expect(r.consecutiveFailures == 1)
-
         #expect(r.syncStateChanged(.running) == .resubscribe)
-        #expect(r.consecutiveFailures == 0)
-
         // Staying in running does not resubscribe again.
         #expect(r.syncStateChanged(.running) == .none)
     }
@@ -19,10 +14,53 @@ import Testing
         #expect(r.syncStateChanged(.error) == .restart(afterMilliseconds: 1_000, expireSessions: false))
         #expect(r.syncStateChanged(.terminated) == .restart(afterMilliseconds: 2_000, expireSessions: false))
         #expect(r.syncStateChanged(.error) == .restart(afterMilliseconds: 4_000, expireSessions: true))
+        r.sessionsExpired()
         #expect(r.syncStateChanged(.error) == .restart(afterMilliseconds: 8_000, expireSessions: false))
         #expect(r.syncStateChanged(.error) == .restart(afterMilliseconds: 16_000, expireSessions: false))
         #expect(r.syncStateChanged(.error) == .restart(afterMilliseconds: 30_000, expireSessions: true))
+        r.sessionsExpired()
         #expect(r.syncStateChanged(.error) == .restart(afterMilliseconds: 30_000, expireSessions: false))
+    }
+
+    /// The SDK says `running` before any request has succeeded, so a sync failing on its first request cycles
+    /// restart → running → error; that must still back off and expire sessions.
+    @Test func briefRunsBetweenFailuresDoNotResetBackoff() {
+        var r = SyncRecovery()
+        #expect(r.syncStateChanged(.error) == .restart(afterMilliseconds: 1_000, expireSessions: false))
+        #expect(r.syncStateChanged(.running) == .resubscribe)
+        #expect(r.syncStateChanged(.error) == .restart(afterMilliseconds: 2_000, expireSessions: false))
+        #expect(r.syncStateChanged(.running) == .resubscribe)
+        #expect(r.syncStateChanged(.error) == .restart(afterMilliseconds: 4_000, expireSessions: true))
+    }
+
+    @Test func aSteadyRunForgetsFailures() {
+        var r = SyncRecovery()
+        _ = r.syncStateChanged(.error)
+        _ = r.syncStateChanged(.error)
+        _ = r.syncStateChanged(.running)
+        r.runningSteadily()
+        #expect(r.consecutiveFailures == 0)
+        #expect(r.syncStateChanged(.error) == .restart(afterMilliseconds: 1_000, expireSessions: false))
+    }
+
+    @Test func steadinessReportedAfterSyncLeftRunningIsIgnored() {
+        var r = SyncRecovery()
+        _ = r.syncStateChanged(.error)
+        _ = r.syncStateChanged(.running)
+        _ = r.syncStateChanged(.error)
+        r.runningSteadily()
+        #expect(r.consecutiveFailures == 2)
+    }
+
+    /// A restart that skips its backoff (network back, wake) still carries an expiry that has not run yet.
+    @Test func dueExpiryIsKeptUntilItRuns() {
+        var r = SyncRecovery()
+        _ = r.syncStateChanged(.error)
+        _ = r.syncStateChanged(.error)
+        #expect(r.syncStateChanged(.error) == .restart(afterMilliseconds: 4_000, expireSessions: true))
+        #expect(r.networkSatisfied() == .restart(afterMilliseconds: 0, expireSessions: true))
+        r.sessionsExpired()
+        #expect(r.networkSatisfied() == .restart(afterMilliseconds: 0, expireSessions: false))
     }
 
     @Test func sleepStopsAndSuppressesTerminationRestartsUntilWake() {
@@ -39,9 +77,19 @@ import Testing
         #expect(r.networkSatisfied() == .none)
 
         // Waking restarts immediately and clears failure history.
-        #expect(r.didWake() == .restartNow)
+        #expect(r.didWake() == .restart(afterMilliseconds: 0, expireSessions: false))
         #expect(!r.sleeping)
         #expect(r.consecutiveFailures == 0)
+        #expect(r.syncStateChanged(.running) == .resubscribe)
+    }
+
+    @Test func failureAfterWakeStartsBackoffFromScratch() {
+        var r = SyncRecovery()
+        _ = r.syncStateChanged(.error)
+        _ = r.syncStateChanged(.error)
+        _ = r.willSleep()
+        _ = r.didWake()
+        #expect(r.syncStateChanged(.error) == .restart(afterMilliseconds: 1_000, expireSessions: false))
     }
 
     @Test func networkRestoredKicksOfflineErrorOrTerminatedSync() {
@@ -53,39 +101,13 @@ import Testing
         #expect(r.networkSatisfied() == .none)
 
         #expect(r.syncStateChanged(.offline) == .none)
-        #expect(r.networkSatisfied() == .restartNow)
+        #expect(r.consecutiveFailures == 0)
+        #expect(r.networkSatisfied() == .restart(afterMilliseconds: 0, expireSessions: false))
 
         _ = r.syncStateChanged(.error)
-        #expect(r.networkSatisfied() == .restartNow)
+        #expect(r.networkSatisfied() == .restart(afterMilliseconds: 0, expireSessions: false))
 
         _ = r.syncStateChanged(.terminated)
-        #expect(r.networkSatisfied() == .restartNow)
-    }
-}
-
-@Suite struct SyncRecoveryEdgeTests {
-    @Test func offlineDoesNotCountAsFailureNorScheduleRestart() {
-        var r = SyncRecovery()
-        _ = r.syncStateChanged(.running)
-        #expect(r.syncStateChanged(.offline) == .none)
-        #expect(r.consecutiveFailures == 0)
-    }
-
-    @Test func recoveringToRunningAfterSleepResubscribes() {
-        var r = SyncRecovery()
-        _ = r.syncStateChanged(.running)
-        _ = r.willSleep()
-        _ = r.syncStateChanged(.idle)
-        #expect(r.didWake() == .restartNow)
-        #expect(r.syncStateChanged(.running) == .resubscribe)
-    }
-
-    @Test func failureAfterWakeStartsBackoffFromScratch() {
-        var r = SyncRecovery()
-        _ = r.syncStateChanged(.error)
-        _ = r.syncStateChanged(.error)
-        _ = r.willSleep()
-        _ = r.didWake()
-        #expect(r.syncStateChanged(.error) == .restart(afterMilliseconds: 1_000, expireSessions: false))
+        #expect(r.networkSatisfied() == .restart(afterMilliseconds: 0, expireSessions: false))
     }
 }

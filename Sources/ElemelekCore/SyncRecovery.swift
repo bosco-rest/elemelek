@@ -13,14 +13,15 @@ public struct SyncRecovery: Equatable, Sendable {
     public enum Action: Equatable, Sendable {
         /// Nothing to do.
         case none
-        /// Schedule a restart after `afterMilliseconds`; when `expireSessions` is true, expire sliding sync
-        /// sessions first so a stuck server-side position is cleared.
+        /// Start syncing after `afterMilliseconds` (0: now), replacing any restart still waiting; when
+        /// `expireSessions` is true, expire sliding sync sessions first so a stuck server-side position is cleared,
+        /// then report it with `sessionsExpired()`.
         case restart(afterMilliseconds: Int, expireSessions: Bool)
-        /// Cancel any pending delayed restart and start syncing immediately.
-        case restartNow
         /// Stop syncing cleanly (e.g., before system sleep).
         case stop
-        /// Sync just entered `.running`: re-apply the open room subscription in case an earlier call failed.
+        /// Sync just entered `.running`: re-apply what an earlier call may have failed to set while sync was down
+        /// (the open room's subscription, the send queues), and call `runningSteadily()` once it has stayed
+        /// running for `steadyAfterMilliseconds`.
         case resubscribe
     }
 
@@ -28,10 +29,16 @@ public struct SyncRecovery: Equatable, Sendable {
     public static let expireEveryFailures = 3
     /// Maximum backoff delay between automatic restart attempts, in milliseconds.
     public static let maxDelayMilliseconds = 30_000
+    /// The SDK reports `running` as soon as its loops are spawned, before any request has succeeded; a sync that
+    /// fails on its first request goes restart → running → error. Only a run this long counts as recovered, so
+    /// the backoff and the session expiry keep growing across such cycles. Longer than one long-poll request.
+    public static let steadyAfterMilliseconds = 60_000
 
     public private(set) var state: State = .idle
     public private(set) var consecutiveFailures = 0
     public private(set) var sleeping = false
+    /// A session expiry was asked for and has not run yet: the next restart, however it comes, carries it.
+    public private(set) var expiryDue = false
 
     public init() {}
 
@@ -41,18 +48,29 @@ public struct SyncRecovery: Equatable, Sendable {
         state = next
         switch next {
         case .running:
-            consecutiveFailures = 0
             return previous != .running ? .resubscribe : .none
         case .error, .terminated:
             guard !sleeping else { return .none }
             consecutiveFailures += 1
             let shift = min(consecutiveFailures - 1, 5)
             let delay = min(Self.maxDelayMilliseconds, 1_000 << shift)
-            let expire = consecutiveFailures % Self.expireEveryFailures == 0
-            return .restart(afterMilliseconds: delay, expireSessions: expire)
+            if consecutiveFailures % Self.expireEveryFailures == 0 { expiryDue = true }
+            return .restart(afterMilliseconds: delay, expireSessions: expiryDue)
         case .offline, .idle:
             return .none
         }
+    }
+
+    /// Sync has stayed running for `steadyAfterMilliseconds`: it has recovered, forget the failures.
+    public mutating func runningSteadily() {
+        guard state == .running else { return }
+        consecutiveFailures = 0
+        expiryDue = false
+    }
+
+    /// The app expired the sliding sync sessions it was asked to.
+    public mutating func sessionsExpired() {
+        expiryDue = false
     }
 
     /// Called when the Mac is about to sleep.
@@ -62,19 +80,20 @@ public struct SyncRecovery: Equatable, Sendable {
         return .stop
     }
 
-    /// Called when the Mac wakes from sleep.
+    /// Called when the Mac wakes from sleep. The failures before sleep say nothing about the network after it.
     public mutating func didWake() -> Action {
         sleeping = false
         consecutiveFailures = 0
-        return .restartNow
+        return .restart(afterMilliseconds: 0, expireSessions: expiryDue)
     }
 
-    /// Called when the network path becomes satisfied (e.g., Wi-Fi or VPN reconnects).
+    /// Called when the network path becomes satisfied (e.g., Wi-Fi or VPN reconnects): a failed sync need not
+    /// wait out its backoff, but an expiry already due still runs.
     public mutating func networkSatisfied() -> Action {
         guard !sleeping else { return .none }
         switch state {
         case .offline, .error, .terminated:
-            return .restartNow
+            return .restart(afterMilliseconds: 0, expireSessions: expiryDue)
         case .idle, .running:
             return .none
         }
