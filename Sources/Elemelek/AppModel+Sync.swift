@@ -100,9 +100,6 @@ extension AppModel {
         default:
             Log.sync.notice("room list state: \(label, privacy: .public)")
         }
-        if state == .running, selectedRoomID != nil {
-            Task { await subscribeToOpenRoom() }
-        }
     }
 
     private func handleWillSleep() {
@@ -133,8 +130,11 @@ extension AppModel {
             guard let sync = syncService else { return }
             Task { await sync.stop() }
         case .resubscribe:
+            // A restart still waiting must not expire the sessions of a sync that is running again.
             syncRestartTask?.cancel()
             syncRestartTask = nil
+            // Sync came back on its own (or a restart landed). The open room's subscription lives in the sliding
+            // sync instance and survives a restart, but the call that set it may have failed while sync was down.
             if selectedRoomID != nil {
                 Task { await subscribeToOpenRoom() }
             }
@@ -142,12 +142,8 @@ extension AppModel {
             syncRestartTask?.cancel()
             syncRestartTask = nil
             guard let sync = syncService else { return }
-            syncRestartTask = Task { [weak self] in
-                await sync.start()
-                if self?.selectedRoomID != nil {
-                    await self?.subscribeToOpenRoom()
-                }
-            }
+            // Reaching `.running` resubscribes the open room (see `.resubscribe`).
+            syncRestartTask = Task { await sync.start() }
         case .restart(let delayMs, let expireSessions):
             syncRestartTask?.cancel()
             guard let sync = syncService else { return }

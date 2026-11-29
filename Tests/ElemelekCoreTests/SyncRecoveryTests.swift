@@ -62,3 +62,30 @@ import Testing
         #expect(r.networkSatisfied() == .restartNow)
     }
 }
+
+@Suite struct SyncRecoveryEdgeTests {
+    @Test func offlineDoesNotCountAsFailureNorScheduleRestart() {
+        var r = SyncRecovery()
+        _ = r.syncStateChanged(.running)
+        #expect(r.syncStateChanged(.offline) == .none)
+        #expect(r.consecutiveFailures == 0)
+    }
+
+    @Test func recoveringToRunningAfterSleepResubscribes() {
+        var r = SyncRecovery()
+        _ = r.syncStateChanged(.running)
+        _ = r.willSleep()
+        _ = r.syncStateChanged(.idle)
+        #expect(r.didWake() == .restartNow)
+        #expect(r.syncStateChanged(.running) == .resubscribe)
+    }
+
+    @Test func failureAfterWakeStartsBackoffFromScratch() {
+        var r = SyncRecovery()
+        _ = r.syncStateChanged(.error)
+        _ = r.syncStateChanged(.error)
+        _ = r.willSleep()
+        _ = r.didWake()
+        #expect(r.syncStateChanged(.error) == .restart(afterMilliseconds: 1_000, expireSessions: false))
+    }
+}
