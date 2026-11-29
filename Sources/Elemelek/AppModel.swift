@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Network
 import UserNotifications
 import Observation
 import ElemelekCore
@@ -92,6 +93,11 @@ final class AppModel {
     var roomInfos: [String: RoomInfo] = [:]
     var infoHandles: [String: TaskHandle] = [:]
     var handles: [Any] = []
+    var syncRecovery = SyncRecovery()
+    var syncStateHandles: [TaskHandle] = []
+    var syncRestartTask: Task<Void, Never>?
+    var syncObservers: [NSObjectProtocol] = []
+    var pathMonitor: NWPathMonitor?
 
     var baseDir: URL {
         let d = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -152,7 +158,7 @@ final class AppModel {
         AvatarStore.shared.client = c
         Task { myAvatar = await Log.session.attempt("load own avatar") { try await c.avatarUrl() } ?? nil }
         do {
-            let sync = try await c.syncService().finish()
+            let sync = try await c.syncService().withOfflineMode().finish()
             syncService = sync
             let service = sync.roomListService()
             roomListService = service
@@ -164,6 +170,7 @@ final class AppModel {
             let res = list.entriesWithDynamicAdapters(pageSize: 200, listener: listener)
             _ = res.controller().setFilter(kind: .all(filters: [.nonLeft]))
             handles.append(res)
+            setUpSyncLifecycle(sync: sync, roomListService: service)
             await sync.start()
             verified = c.encryption().verificationState() == .verified
             handles.append(c.encryption().verificationStateListener(listener: VerifyStateListener { [weak self] status in
@@ -187,11 +194,12 @@ final class AppModel {
     }
 
     func logout() async {
+        tearDownSyncLifecycle()
         await Log.session.attempt("logout") { try await client?.logout() }
         sessions.clear()
         await syncService?.stop()
         indexTask?.cancel(); indexStarted = false
-        infoHandles = [:]; roomInfos = [:]; NSApp.dockTile.badgeLabel = nil
+        infoHandles = [:]; roomInfos = [:]; handles = []; NSApp.dockTile.badgeLabel = nil
         client = nil; syncService = nil; roomListService = nil; roomObjects = []; rooms = []; timeline = nil; thread = nil; selectedRoomID = nil
         sidePanel = .none; threads = []; lightbox = nil
         wipeStores()
