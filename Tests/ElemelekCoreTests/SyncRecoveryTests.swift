@@ -110,4 +110,19 @@ import Testing
         _ = r.syncStateChanged(.terminated)
         #expect(r.networkSatisfied() == .restart(afterMilliseconds: 0, expireSessions: false))
     }
+
+    /// A plain outage must not expire sessions: the reconnect should resume from the saved position.
+    @Test func failuresWhileOfflineBackOffButDoNotExpire() {
+        var r = SyncRecovery()
+        r.networkUnsatisfied()
+        #expect(r.syncStateChanged(.error) == .restart(afterMilliseconds: 1_000, expireSessions: false))
+        #expect(r.syncStateChanged(.error) == .restart(afterMilliseconds: 2_000, expireSessions: false))
+        #expect(r.syncStateChanged(.error) == .restart(afterMilliseconds: 4_000, expireSessions: false))
+        #expect(r.syncStateChanged(.error) == .restart(afterMilliseconds: 8_000, expireSessions: false))
+        #expect(r.networkSatisfied() == .restart(afterMilliseconds: 0, expireSessions: false))
+        // Back online, failures count again: the third with the server reachable expires.
+        #expect(r.syncStateChanged(.error) == .restart(afterMilliseconds: 16_000, expireSessions: false))
+        #expect(r.syncStateChanged(.error) == .restart(afterMilliseconds: 30_000, expireSessions: false))
+        #expect(r.syncStateChanged(.error) == .restart(afterMilliseconds: 30_000, expireSessions: true))
+    }
 }

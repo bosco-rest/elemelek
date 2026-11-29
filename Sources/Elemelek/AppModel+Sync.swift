@@ -58,10 +58,10 @@ extension AppModel {
 
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
-            guard path.status == .satisfied else { return }
+            let satisfied = path.status == .satisfied
             Task { @MainActor in
                 guard let self, self.syncGeneration == gen else { return }
-                self.handleNetworkSatisfied()
+                if satisfied { self.handleNetworkSatisfied() } else { self.handleNetworkUnsatisfied() }
             }
         }
         monitor.start(queue: DispatchQueue(label: "rest.bosco.elemelek.network"))
@@ -125,8 +125,17 @@ extension AppModel {
         perform(syncRecovery.didWake())
     }
 
+    private func handleNetworkUnsatisfied() {
+        if syncRecovery.networkUp { Log.sync.notice("network path unsatisfied") }
+        syncRecovery.networkUnsatisfied()
+    }
+
     private func handleNetworkSatisfied() {
+        let wasDown = !syncRecovery.networkUp
         let action = syncRecovery.networkSatisfied()
+        // A send can fail and disable its room's queue while sync never leaves `running` (a short drop the long
+        // poll outlasts), so the queues come back with the network, not only with a sync restart.
+        if wasDown { enableSendQueues() }
         if action != .none {
             Log.sync.notice("network path satisfied while sync is \(self.syncRecovery.state.rawValue, privacy: .public); restarting sync")
         }

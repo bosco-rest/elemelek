@@ -25,7 +25,9 @@ public struct SyncRecovery: Equatable, Sendable {
         case resubscribe
     }
 
-    /// Expire sliding sync sessions every N consecutive failures to recover from a stuck server-side session.
+    /// Expire sliding sync sessions every N consecutive failures with the network up, to recover from a stuck
+    /// server-side session. Failures while the network is down say nothing about the session, and an expiry run
+    /// then would only throw away the saved position the reconnect could resume from.
     public static let expireEveryFailures = 3
     /// Maximum backoff delay between automatic restart attempts, in milliseconds.
     public static let maxDelayMilliseconds = 30_000
@@ -36,6 +38,10 @@ public struct SyncRecovery: Equatable, Sendable {
 
     public private(set) var state: State = .idle
     public private(set) var consecutiveFailures = 0
+    /// Failures counted towards session expiry: only those while the network was up.
+    public private(set) var reachableFailures = 0
+    /// What the network path monitor last reported; assumed up until it says otherwise.
+    public private(set) var networkUp = true
     public private(set) var sleeping = false
     /// A session expiry was asked for and has not run yet: the next restart, however it comes, carries it.
     public private(set) var expiryDue = false
@@ -54,7 +60,10 @@ public struct SyncRecovery: Equatable, Sendable {
             consecutiveFailures += 1
             let shift = min(consecutiveFailures - 1, 5)
             let delay = min(Self.maxDelayMilliseconds, 1_000 << shift)
-            if consecutiveFailures % Self.expireEveryFailures == 0 { expiryDue = true }
+            if networkUp {
+                reachableFailures += 1
+                if reachableFailures % Self.expireEveryFailures == 0 { expiryDue = true }
+            }
             return .restart(afterMilliseconds: delay, expireSessions: expiryDue)
         case .offline, .idle:
             return .none
@@ -65,6 +74,7 @@ public struct SyncRecovery: Equatable, Sendable {
     public mutating func runningSteadily() {
         guard state == .running else { return }
         consecutiveFailures = 0
+        reachableFailures = 0
         expiryDue = false
     }
 
@@ -84,12 +94,19 @@ public struct SyncRecovery: Equatable, Sendable {
     public mutating func didWake() -> Action {
         sleeping = false
         consecutiveFailures = 0
+        reachableFailures = 0
         return .restart(afterMilliseconds: 0, expireSessions: expiryDue)
     }
 
-    /// Called when the network path becomes satisfied (e.g., Wi-Fi or VPN reconnects): a failed sync need not
-    /// wait out its backoff, but an expiry already due still runs.
+    /// Called when the network path stops being satisfied: failures from now on do not count towards expiry.
+    public mutating func networkUnsatisfied() {
+        networkUp = false
+    }
+
+    /// Called when the network path is satisfied (e.g., Wi-Fi or VPN reconnects): a failed sync need not wait out
+    /// its backoff, but an expiry already due still runs.
     public mutating func networkSatisfied() -> Action {
+        networkUp = true
         guard !sleeping else { return .none }
         switch state {
         case .offline, .error, .terminated:
