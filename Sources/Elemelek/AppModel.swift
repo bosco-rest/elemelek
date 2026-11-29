@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Network
 import UserNotifications
 import Observation
 import ElemelekCore
@@ -92,6 +93,19 @@ final class AppModel {
     var roomInfos: [String: RoomInfo] = [:]
     var infoHandles: [String: TaskHandle] = [:]
     var handles: [Any] = []
+    var syncRecovery = SyncRecovery()
+    var syncStateHandles: [TaskHandle] = []
+    /// The last start/stop/restart asked of `SyncService`; the next one cancels it and waits for it to finish, so
+    /// the SDK sees them in the order they were asked (a wake's start never lands before the sleep's stop).
+    var syncLifecycleTask: Task<Void, Never>?
+    /// Whether `syncLifecycleTask` is a restart (which sync running again makes moot) rather than a stop.
+    var syncLifecycleRestarts = false
+    var syncSteadyTask: Task<Void, Never>?
+    var syncWakeTask: Task<Void, Never>?
+    /// Bumped on every setup and teardown; a state callback from an older generation is dropped.
+    var syncGeneration = 0
+    var syncObservers: [NSObjectProtocol] = []
+    var pathMonitor: NWPathMonitor?
 
     var baseDir: URL {
         let d = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -164,6 +178,7 @@ final class AppModel {
             let res = list.entriesWithDynamicAdapters(pageSize: 200, listener: listener)
             _ = res.controller().setFilter(kind: .all(filters: [.nonLeft]))
             handles.append(res)
+            setUpSyncLifecycle(sync: sync, roomListService: service)
             await sync.start()
             verified = c.encryption().verificationState() == .verified
             handles.append(c.encryption().verificationStateListener(listener: VerifyStateListener { [weak self] status in
@@ -187,11 +202,12 @@ final class AppModel {
     }
 
     func logout() async {
+        tearDownSyncLifecycle()
         await Log.session.attempt("logout") { try await client?.logout() }
         sessions.clear()
         await syncService?.stop()
         indexTask?.cancel(); indexStarted = false
-        infoHandles = [:]; roomInfos = [:]; NSApp.dockTile.badgeLabel = nil
+        infoHandles = [:]; roomInfos = [:]; handles = []; NSApp.dockTile.badgeLabel = nil
         client = nil; syncService = nil; roomListService = nil; roomObjects = []; rooms = []; timeline = nil; thread = nil; selectedRoomID = nil
         sidePanel = .none; threads = []; lightbox = nil
         wipeStores()
