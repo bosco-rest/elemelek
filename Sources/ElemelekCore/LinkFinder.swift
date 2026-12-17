@@ -5,7 +5,7 @@ public enum LinkFinder {
 
     /// The first few distinct web links of a message, in order.
     public static func all(in text: String, limit: Int = 3) -> [URL] {
-        guard text.contains("http") else { return [] }
+        guard text.range(of: "http", options: .caseInsensitive) != nil else { return [] }
         let ns = text as NSString
         var out: [URL] = []
         for m in detector?.matches(in: text, range: NSRange(location: 0, length: ns.length)) ?? [] {
