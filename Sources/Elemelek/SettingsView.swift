@@ -117,8 +117,9 @@ private struct AccountSettings: View {
         let n = name.trimmingCharacters(in: .whitespaces)
         guard !n.isEmpty else { return }
         Task {
-            await Log.session.attempt("set display name") { try await model.client?.setDisplayName(name: n) }
-            saved = n
+            if await Log.session.attempt("set display name", { try await model.client?.setDisplayName(name: n) }) != nil {
+                saved = n
+            }
         }
     }
 }
@@ -145,9 +146,10 @@ private struct NotificationSettingsView: View {
         .task {
             guard let c = model.client else { return }
             let s = await c.getNotificationSettings()
-            settings = s
             direct = await s.getDefaultRoomNotificationMode(isEncrypted: true, isOneToOne: true)
             groups = await s.getDefaultRoomNotificationMode(isEncrypted: true, isOneToOne: false)
+            // Assign after initial values load so `.onChange` does not immediately write them back to the server.
+            settings = s
         }
         .onChange(of: direct) { _, m in apply(m, oneToOne: true) }
         .onChange(of: groups) { _, m in apply(m, oneToOne: false) }

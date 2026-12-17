@@ -47,6 +47,7 @@ extension AppModel {
     /// Ask the user's other signed-in device to verify this session.
     func startVerification() async {
         guard let client else { return }
+        error = nil
         verification = .requesting
         do {
             let c = try await client.getSessionVerificationController()
@@ -104,6 +105,10 @@ extension AppModel {
 
     func cancelVerification() async {
         await Log.session.attempt("cancel verification") { try await verifyController?.cancelVerification() }
+        finishVerification()
+    }
+
+    func finishVerification() {
         verifyController?.setDelegate(delegate: nil)
         verifyController = nil; verifyDelegate = nil
         verification = .idle

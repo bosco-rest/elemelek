@@ -106,7 +106,11 @@ struct Attachment: Identifiable, Equatable {
               let rep = NSBitmapImageRep(data: data),
               let png = rep.representation(using: .png, properties: [:]) else { return [] }
         let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
-        let url = pasteDir.appendingPathComponent("Screenshot \(f.string(from: Date())).png")
+        let base = "Screenshot \(f.string(from: Date()))"
+        var url = pasteDir.appendingPathComponent("\(base).png")
+        if FileManager.default.fileExists(atPath: url.path) {
+            url = pasteDir.appendingPathComponent("\(base)-\(UUID().uuidString.prefix(6)).png")
+        }
         guard (try? png.write(to: url)) != nil else { return [] }
         return make(url: url).map { [$0] } ?? []
     }

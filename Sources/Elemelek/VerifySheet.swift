@@ -18,7 +18,13 @@ struct VerifySheet: View {
             content
         }
         .padding(24).frame(width: 440).background(Theme.background)
-        .onDisappear { Task { if model.verification != .done { await model.cancelVerification() } } }
+        .onDisappear {
+            if model.verification == .done {
+                model.finishVerification()
+            } else {
+                Task { await model.cancelVerification() }
+            }
+        }
     }
 
     @ViewBuilder private var content: some View {

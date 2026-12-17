@@ -199,10 +199,11 @@ struct Pic: View {
     let name: String
     var size: CGFloat = 18
     static let symbols = [
-        "cross_mark": "xmark", "thread": "bubble.left.and.bubble.right", "right_arrow_curving_left": "arrowshape.turn.up.left",
-        "speech_balloon": "bubble.left", "smiling_face": "face.smiling", "shield": "checkmark.shield", "pushpin": "pin",
-        "pencil": "pencil", "paperclip": "paperclip", "outbox_tray": "square.and.arrow.up", "mobile_phone": "iphone",
-        "memo": "doc.text", "magnifier": "magnifyingglass", "key": "key",
+        "check_mark_button": "checkmark.circle.fill", "cross_mark": "xmark", "thread": "bubble.left.and.bubble.right",
+        "right_arrow_curving_left": "arrowshape.turn.up.left", "speech_balloon": "bubble.left", "smiling_face": "face.smiling",
+        "shield": "checkmark.shield", "pushpin": "pin", "pencil": "pencil", "paperclip": "paperclip",
+        "outbox_tray": "square.and.arrow.up", "mobile_phone": "iphone", "memo": "doc.text", "magnifier": "magnifyingglass",
+        "key": "key",
     ]
     var body: some View {
         Image(systemName: Self.symbols[name] ?? name)
@@ -264,14 +265,22 @@ struct Avatar: View {
     static let shared = AvatarStore()
     weak var client: Client?
     private let cache: NSCache<NSString, NSImage> = { let c = NSCache<NSString, NSImage>(); c.countLimit = 300; return c }()
+    private var inflight: [String: Task<NSImage?, Never>] = [:]
     func image(_ url: String?) async -> NSImage? {
         guard let url, !url.isEmpty, let client else { return nil }
         if let i = cache.object(forKey: url as NSString) { return i }
-        guard let src = try? MediaSource.fromUrl(url: url),
-              let data = try? await client.getMediaThumbnail(mediaSource: src, width: 96, height: 96),
-              let img = NSImage(data: data) else { return nil }
-        cache.setObject(img, forKey: url as NSString)
-        return img
+        if let t = inflight[url] { return await t.value }
+        let t = Task { () -> NSImage? in
+            guard let src = try? MediaSource.fromUrl(url: url),
+                  let data = try? await client.getMediaThumbnail(mediaSource: src, width: 96, height: 96),
+                  let img = NSImage(data: data) else { return nil }
+            self.cache.setObject(img, forKey: url as NSString)
+            return img
+        }
+        inflight[url] = t
+        let result = await t.value
+        inflight[url] = nil
+        return result
     }
 
     func clear() {
