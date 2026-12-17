@@ -121,6 +121,8 @@ final class TimelineModel: Identifiable {
     private var cleanBatches = 0
     private var memberProfiles: [String: (name: String, avatar: String?)] = [:]
     private var pendingProfileFetches: Set<String> = []
+    /// Reply target event IDs for which `fetchDetailsForEvent` has already been triggered.
+    private var fetchedDetailEventIDs: Set<String> = []
 
     init(timeline: Timeline, client: Client, roomID: String, threadRoot: String? = nil) {
         self.timeline = timeline
@@ -140,7 +142,6 @@ final class TimelineModel: Identifiable {
         // Diffs are positional (insert at 3, remove 7), so they must be applied in the order they were sent.
         // A Task per callback does not promise that; one stream read by one task does.
         let diffs = diffs
-        await listen()
         Task { [weak self] in
             for await batch in diffs {
                 guard let self else { return }
@@ -148,6 +149,8 @@ final class TimelineModel: Identifiable {
                 self.apply(batch.diffs)
             }
         }
+        await listen()
+        await Task.yield()
         await loadMore()
         Task { [weak self] in await self?.loadRoomMembers() }
     }
@@ -208,6 +211,8 @@ final class TimelineModel: Identifiable {
         var media: MediaSource?
         var thumb: MediaSource?
         var rawReceipts: [(userID: String, timestamp: UInt64?)] = []
+        /// Event ID whose reply target details are not loaded yet and need `fetchDetailsForEvent`.
+        var needsDetailsEventID: String?
     }
     private var entries: [Entry] = []
 
@@ -225,13 +230,18 @@ final class TimelineModel: Identifiable {
             return (userID: userID, timestamp: receipt.timestamp)
         }
         en.rawReceipts = receipts
-        if case .msgLike(let m) = e.content, case .message(let c) = m.kind {
-            switch c.msgType {
-            case .image(let ic): en.image = ic.source; en.media = ic.source
-            case .video(let vc): en.media = vc.source; en.thumb = vc.info?.thumbnailSource
-            case .audio(let ac): en.media = ac.source
-            case .file(let fc): en.media = fc.source
-            default: break
+        if case .msgLike(let m) = e.content {
+            if let ir = m.inReplyTo, case .unavailable = ir.event(), case .eventId(let eid) = e.eventOrTransactionId {
+                en.needsDetailsEventID = eid
+            }
+            if case .message(let c) = m.kind {
+                switch c.msgType {
+                case .image(let ic): en.image = ic.source; en.media = ic.source
+                case .video(let vc): en.media = vc.source; en.thumb = vc.info?.thumbnailSource
+                case .audio(let ac): en.media = ac.source
+                case .file(let fc): en.media = fc.source
+                default: break
+                }
             }
         }
         return en
@@ -294,6 +304,19 @@ final class TimelineModel: Identifiable {
             thumbSources[en.id] = en.thumb
         }
         checkForMissingProfiles()
+        fetchMissingReplyDetails()
+    }
+
+    private func fetchMissingReplyDetails() {
+        let missing = entries.compactMap(\.needsDetailsEventID).filter { !fetchedDetailEventIDs.contains($0) }
+        guard !missing.isEmpty else { return }
+        for id in missing { fetchedDetailEventIDs.insert(id) }
+        let t = timeline
+        Task {
+            for id in missing {
+                await Log.timeline.attempt("fetch reply details") { try await t.fetchDetailsForEvent(eventId: id) }
+            }
+        }
     }
 
     private func rebuildRows() {
@@ -491,9 +514,11 @@ final class TimelineModel: Identifiable {
 
     // MARK: Actions
 
-    func send(_ text: String) async {
-        if !attachments.isEmpty { await sendAttachments(caption: text); return }
-        guard !text.isEmpty else { return }
+    @discardableResult
+    func send(_ text: String) async -> Bool {
+        error = nil
+        if !attachments.isEmpty { await sendAttachments(caption: text); return true }
+        guard !text.isEmpty else { return false }
         let content = messageEventContentFromMarkdown(md: text)
         do {
             if let e = editing, let id = itemIDs[e.id] {
@@ -503,8 +528,12 @@ final class TimelineModel: Identifiable {
             } else {
                 _ = try await timeline.send(msg: content)
             }
-        } catch { self.error = "\(error)" }
-        editing = nil; replyingTo = nil
+            editing = nil; replyingTo = nil
+            return true
+        } catch {
+            self.error = "\(error)"
+            return false
+        }
     }
 
     /// Send pictures as they are instead of scaled down and re-encoded.
@@ -524,7 +553,7 @@ final class TimelineModel: Identifiable {
         defer { sending = false }
         let limit = (try? await client.getMaxMediaUploadSize()) ?? 0
         let hd = sendOriginal
-        sendOriginal = false
+        sendOriginal = Setting.alwaysHD.isOn()
         for (i, orig) in batch.enumerated() {
             let a = hd ? orig : (orig.compressed() ?? orig)
             if limit > 0, a.size > limit {
@@ -592,16 +621,21 @@ final class TimelineModel: Identifiable {
     // MARK: Media
 
     func image(_ row: TimelineRow) async -> NSImage? {
-        await thumbnail(row, source: imageSources[row.id])
+        await thumbnail(row, source: imageSources[row.id], fallbackToFull: true)
     }
 
     func videoThumbnail(_ row: TimelineRow) async -> NSImage? {
-        await thumbnail(row, source: thumbSources[row.id] ?? mediaSources[row.id])
+        await thumbnail(row, source: thumbSources[row.id], fallbackToFull: false)
     }
 
-    private func thumbnail(_ row: TimelineRow, source: MediaSource?) async -> NSImage? {
+    private func thumbnail(_ row: TimelineRow, source: MediaSource?, fallbackToFull: Bool) async -> NSImage? {
         if let hit = imageCache.object(forKey: row.id as NSString) { return hit }
-        guard let source, let data = try? await client.getMediaThumbnail(mediaSource: source, width: 480, height: 480),
+        guard let source else { return nil }
+        var data = try? await client.getMediaThumbnail(mediaSource: source, width: 480, height: 480)
+        if data == nil, fallbackToFull {
+            data = try? await client.getMediaContent(mediaSource: source)
+        }
+        guard let data,
               let cg = await Task.detached(operation: { Self.downsample(data, maxPixel: 720) }).value else { return nil }
         let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
         imageCache.setObject(img, forKey: row.id as NSString, cost: cg.bytesPerRow * cg.height)
@@ -630,10 +664,11 @@ final class TimelineModel: Identifiable {
         let mime = UTType(filenameExtension: (media.name as NSString).pathExtension)?.preferredMIMEType ?? "application/octet-stream"
         guard let handle = try? await client.getMediaFile(mediaSource: src, filename: media.name, mimeType: mime, useCache: true, tempDir: nil),
               let path = try? handle.path() else { return nil }
-        // The handle owns the temporary file; keep a copy under the real name so it opens with the right app.
+        // The handle owns the temporary file; keep a copy under the sanitized name so it opens with the right app
+        // without allowing remote filenames to traverse outside ElemelekMedia.
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ElemelekMedia", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let dest = dir.appendingPathComponent(row.id.replacingOccurrences(of: "/", with: "_") + "-" + media.name)
+        guard let dest = SafeFilename.containedURL(in: dir, prefix: row.id, name: media.name) else { return nil }
         try? FileManager.default.removeItem(at: dest)
         try? FileManager.default.copyItem(at: URL(fileURLWithPath: path), to: dest)
         return dest
