@@ -160,9 +160,18 @@ struct MessageRow: View {
 
     /// A message from someone else that names you: by Matrix ID, or the pill link to it.
     private var mentionsMe: Bool {
-        guard !row.isOwn, let me = try? model.client?.userId() else { return false }
-        return row.text.localizedCaseInsensitiveContains(me)
-            || row.text.localizedCaseInsensitiveContains("@" + me.dropFirst().prefix { $0 != ":" })
+        guard !row.isOwn, !tl.ownID.isEmpty else { return false }
+        if row.text.localizedCaseInsensitiveContains(tl.ownID) { return true }
+        let handle = "@" + tl.ownID.dropFirst().prefix { $0 != ":" }
+        guard handle.count > 1 else { return false }
+        var searchStart = row.text.startIndex
+        while let range = row.text.range(of: handle, options: .caseInsensitive, range: searchStart..<row.text.endIndex) {
+            let afterOK = range.upperBound == row.text.endIndex
+                || !(row.text[range.upperBound].isLetter || row.text[range.upperBound].isNumber || row.text[range.upperBound] == "_")
+            if afterOK { return true }
+            searchStart = range.upperBound
+        }
+        return false
     }
 
     private static let time: DateFormatter = {
@@ -439,6 +448,7 @@ struct ThumbView: View {
     var pixels: CGSize? = nil
     @State private var image: NSImage?
     @State private var hovering = false
+    @State private var cursorPushed = false
 
     /// The box the picture gets, known up front when the sender gave its size, so the row never changes height.
     private var box: CGSize? {
@@ -457,7 +467,14 @@ struct ThumbView: View {
                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.hairline))
                     .scaleEffect(hovering ? 1.01 : 1)
                     .animation(.spring(duration: 0.2), value: hovering)
-                    .onHover { hovering = $0; if $0 { NSCursor.pointingHand.push() } else { NSCursor.pop() } }
+                    .onHover { h in
+                        hovering = h
+                        if h, !cursorPushed { NSCursor.pointingHand.push(); cursorPushed = true }
+                        else if !h, cursorPushed { NSCursor.pop(); cursorPushed = false }
+                    }
+                    .onDisappear {
+                        if cursorPushed { NSCursor.pop(); cursorPushed = false }
+                    }
                     .onTapGesture { model.lightbox = Lightbox(row: row, model: tl) }
             } else {
                 RoundedRectangle(cornerRadius: 12).fill(Theme.wash(0.06))
@@ -466,7 +483,7 @@ struct ThumbView: View {
             }
         }.task(id: row.id) {
             image = await tl.image(row)
-            if pixels == nil, let s = image?.size { SizeMemo.sizes[row.id] = s }
+            if pixels == nil, let s = image?.size { SizeMemo.record(row.id, s) }
         }
     }
 }
@@ -475,6 +492,11 @@ struct ThumbView: View {
 /// reserves the same space before its content loads again.
 @MainActor enum SizeMemo {
     static var sizes: [String: CGSize] = [:]
+
+    static func record(_ key: String, _ size: CGSize) {
+        if sizes.count >= 2000 { sizes.removeAll() }
+        sizes[key] = size
+    }
 }
 
 // MARK: - Composer
@@ -574,7 +596,12 @@ struct Composer: View {
         .dropDestination(for: URL.self) { urls, _ in tl.addFiles(urls); return !urls.isEmpty } isTargeted: { dropTargeted = $0 }
         .onChange(of: draft) { _, d in if !inThread { model.typingChanged(!d.isEmpty) } }
         .onChange(of: tl.editing) { _, e in if let e { draft = e.text } }
-        .onChange(of: focused) { _, f in if f { PasteRouter.current = { tl.addAttachments($0) } } }
+        .onChange(of: focused) { _, f in
+            if f {
+                let weakTL = tl
+                PasteRouter.current = { [weak weakTL] in weakTL?.addAttachments($0) }
+            }
+        }
         .onAppear { PasteRouter.install() }
     }
 

@@ -79,7 +79,7 @@ final class TimelineModel: Identifiable {
     /// Thread counts by root event ID, from the thread list; used where the event itself carries no summary.
     var threadInfo: [String: ThreadInfo] = [:] { didSet { if threadInfo != oldValue { rebuildRows() } } }
     private let client: Client
-    private let ownID: String
+    let ownID: String
 
     var rows: [TimelineRow] = []
     var replyingTo: TimelineRow?

@@ -16,6 +16,7 @@ struct MainView: View {
     @State private var roomSheet: RoomSheet?
     @AppStorage("sidebarWidth") private var sidebarWidth = 280.0
     @State private var dragBase: CGFloat?
+    @State private var resizeCursorPushed = false
 
     var body: some View {
         ZStack {
@@ -35,7 +36,11 @@ struct MainView: View {
                                 sidebarWidth = min(420, max(180, dragBase! + v.translation.width))
                             }.onEnded { _ in dragBase = nil })
                             .onHover { h in
-                                if h { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                                if h, !resizeCursorPushed { NSCursor.resizeLeftRight.push(); resizeCursorPushed = true }
+                                else if !h, resizeCursorPushed { NSCursor.pop(); resizeCursorPushed = false }
+                            }
+                            .onDisappear {
+                                if resizeCursorPushed { NSCursor.pop(); resizeCursorPushed = false }
                             }
                     }
                 }

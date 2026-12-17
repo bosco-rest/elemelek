@@ -132,13 +132,13 @@ struct MarkdownText: View {
         }
     }
 
-    private func inline(_ s: String) -> Text { Text(MarkdownCache.inline(s, size: scaled)) }
+    private func inline(_ s: String) -> Text { Text(MarkdownCache.inline(s, size: zoom * scaled)) }
 
     /// The item's text with its lead in semibold — calm at this density, where bold
     /// would shout. Links inside keep their colour and gain the weight; code keeps
     /// its monospace face.
     private func leadInline(_ s: String, lead: Int?) -> Text {
-        var a = MarkdownCache.inline(s, size: scaled)
+        var a = MarkdownCache.inline(s, size: zoom * scaled)
         if let n = lead, n > 0 {
             let plain = String(a.characters)
             if plain.count >= n, let end = plain.index(plain.startIndex, offsetBy: n, limitedBy: plain.endIndex) {
@@ -205,6 +205,7 @@ private struct MarkdownTable: View {
 @MainActor enum MarkdownCache {
     private static var parsed: [String: [MarkdownBlocks.Block]] = [:]
     private static var styled: [String: AttributedString] = [:]
+    private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
 
     static func blocks(_ text: String) -> [MarkdownBlocks.Block] {
         if let hit = parsed[text] { return hit }
@@ -228,7 +229,7 @@ private struct MarkdownTable: View {
         }
         // Bare URLs become links as well.
         let plain = String(a.characters)
-        if let det = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
+        if let det = linkDetector {
             for m in det.matches(in: plain, range: NSRange(plain.startIndex..., in: plain)) {
                 guard let url = m.url, let r = Range(m.range, in: plain) else { continue }
                 let lo = a.characters.index(a.startIndex, offsetBy: plain.distance(from: plain.startIndex, to: r.lowerBound))

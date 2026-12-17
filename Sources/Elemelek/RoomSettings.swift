@@ -10,6 +10,7 @@ struct RoomSettingsSheet: View {
     @State private var topic = ""
     @State private var avatar: String?
     @State private var mode: Mode = .default
+    @State private var initialMode: Mode = .default
     @State private var members: [RoomMember] = []
     @State private var memberCount: UInt64 = 0
     @State private var busy = false
@@ -111,6 +112,7 @@ struct RoomSettingsSheet: View {
                     case .mute: .mute
                 }
                 mode = s.isDefault ? .default : m
+                initialMode = mode
             }
         }
         if let it = try? await room.members() {
@@ -130,7 +132,7 @@ struct RoomSettingsSheet: View {
         do {
             if name != (room.displayName() ?? "") { try await room.setName(name: name) }
             if topic != (room.topic() ?? "") { try await room.setTopic(topic: topic) }
-            if let s = await model.client?.getNotificationSettings() {
+            if mode != initialMode, let s = await model.client?.getNotificationSettings() {
                 switch mode {
                 case .default: try await s.restoreDefaultRoomNotificationMode(roomId: roomID)
                 case .all: try await s.setRoomNotificationMode(roomId: roomID, mode: .allMessages)
@@ -140,7 +142,7 @@ struct RoomSettingsSheet: View {
             }
             dismiss()
         } catch {
-            self.error = String(localized: "You may not have permission to change this room.")
+            self.error = error.localizedDescription
         }
     }
 
@@ -148,7 +150,7 @@ struct RoomSettingsSheet: View {
         busy = true
         Task {
             do { try await room?.uploadAvatar(mimeType: mime, data: data, mediaInfo: nil); avatar = room?.avatarUrl() }
-            catch { self.error = String(localized: "You may not have permission to change this room.") }
+            catch { self.error = error.localizedDescription }
             busy = false
         }
     }
