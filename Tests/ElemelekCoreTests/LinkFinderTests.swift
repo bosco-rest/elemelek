@@ -25,4 +25,9 @@ import Testing
     @Test func plainTextHasNone() {
         #expect(LinkFinder.all(in: "no links here").isEmpty)
     }
+
+    @Test func findsUppercaseScheme() {
+        let urls = LinkFinder.all(in: "check HTTPS://UPPER.example/path")
+        #expect(urls.map(\.host) == ["UPPER.example"])
+    }
 }

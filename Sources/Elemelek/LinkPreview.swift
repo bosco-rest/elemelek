@@ -19,66 +19,87 @@ actor LinkPreviewer {
     static let shared = LinkPreviewer()
 
     private static let maxBytes = 1024 * 1024
+    private static let maxImageBytes = 8 * maxBytes
+    private static let maxCacheEntries = 500
+    private static let negativeCacheTTL: TimeInterval = 60
     private static let userAgent = "Mozilla/5.0 (compatible; Elemelek link preview; +https://github.com/nix1)"
 
-    private var cache: [URL: LinkPreview?] = [:]
-    private var inflight: [URL: Task<LinkPreview?, Never>] = [:]
-    private var images: [URL: Data] = [:]
+    private struct CachedPreview {
+        var preview: LinkPreview?
+        var expiresAt: Date?
+    }
 
-    private let session: URLSession = {
-        let c = URLSessionConfiguration.ephemeral
-        c.timeoutIntervalForRequest = 10
-        c.timeoutIntervalForResource = 15
-        c.httpCookieStorage = nil
-        c.urlCache = nil
-        return URLSession(configuration: c, delegate: RedirectGuard(), delegateQueue: nil)
+    private var cache: [URL: CachedPreview] = [:]
+    private var inflight: [URL: Task<LinkPreview?, Never>] = [:]
+    private let imageCache: NSCache<NSURL, NSImage> = {
+        let c = NSCache<NSURL, NSImage>()
+        c.totalCostLimit = 32 << 20
+        c.countLimit = 100
+        return c
     }()
+    private var inflightImages: [URL: Task<NSImage?, Never>] = [:]
+
+    private let fetcher = LimitedFetcher()
 
     func preview(for url: URL) async -> LinkPreview? {
-        if let hit = cache[url] { return hit }
+        if let hit = cache[url] {
+            if let exp = hit.expiresAt, Date() >= exp {
+                cache.removeValue(forKey: url)
+            } else {
+                return hit.preview
+            }
+        }
         if let t = inflight[url] { return await t.value }
         let t = Task { await self.fetch(url) }
         inflight[url] = t
         let result = await t.value
         inflight[url] = nil
-        cache[url] = result
+        if cache.count >= Self.maxCacheEntries { cache.removeAll() }
+        cache[url] = CachedPreview(preview: result, expiresAt: result == nil ? Date().addingTimeInterval(Self.negativeCacheTTL) : nil)
         return result
     }
 
-    func imageData(_ url: URL) async -> Data? {
-        if let d = images[url] { return d }
-        guard await Self.isAllowed(url) else { return nil }
-        var req = URLRequest(url: url, timeoutInterval: 10)
-        req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
-        guard let (data, resp) = try? await session.data(for: req),
-              let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-              data.count < 8 * Self.maxBytes else { return nil }
-        images[url] = data
-        return data
+    func image(_ url: URL) async -> NSImage? {
+        if let hit = imageCache.object(forKey: url as NSURL) { return hit }
+        if let t = inflightImages[url] { return await t.value }
+        let t = Task { () -> NSImage? in
+            guard await Self.isAllowed(url) else { return nil }
+            var req = URLRequest(url: url, timeoutInterval: 10)
+            req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+            guard let (data, resp) = await self.fetcher.fetch(req, maxBytes: Self.maxImageBytes, truncateAtLimit: false),
+                  (200..<300).contains(resp.statusCode),
+                  let cg = await Task.detached(operation: { TimelineModel.downsample(data, maxPixel: 720) }).value
+            else { return nil }
+            let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+            self.imageCache.setObject(img, forKey: url as NSURL, cost: cg.bytesPerRow * cg.height)
+            return img
+        }
+        inflightImages[url] = t
+        let result = await t.value
+        inflightImages[url] = nil
+        return result
     }
 
     // MARK: Fetching
+
+    private static var acceptLanguage: String {
+        let langs = Locale.preferredLanguages.prefix(2)
+        return langs.isEmpty ? "en" : langs.joined(separator: ", ")
+    }
 
     private func fetch(_ url: URL) async -> LinkPreview? {
         guard await Self.isAllowed(url) else { return nil }
         var req = URLRequest(url: url, timeoutInterval: 10)
         req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         req.setValue("text/html,application/xhtml+xml,image/*;q=0.8,*/*;q=0.5", forHTTPHeaderField: "Accept")
-        req.setValue("pl,en;q=0.8", forHTTPHeaderField: "Accept-Language")
-        guard let (bytes, resp) = try? await session.bytes(for: req),
-              let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
+        req.setValue(Self.acceptLanguage, forHTTPHeaderField: "Accept-Language")
+        guard let (data, http) = await fetcher.fetch(req, maxBytes: Self.maxBytes, truncateAtLimit: true),
+              (200..<300).contains(http.statusCode) else { return nil }
         let finalURL = http.url ?? url
         let type = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
         if type.hasPrefix("image/") { return LinkPreview(url: url, imageURL: finalURL) }
         guard type.contains("html") else { return nil }
 
-        var data = Data()
-        do {
-            for try await b in bytes {
-                data.append(b)
-                if data.count >= Self.maxBytes { break }
-            }
-        } catch { return nil }
         let html = String(decoding: data, as: UTF8.self)
         guard let p = Self.parse(html, base: finalURL) else { return nil }
         return LinkPreview(url: url, title: p.title, description: p.description, siteName: p.siteName, imageURL: p.image)
@@ -90,7 +111,7 @@ actor LinkPreviewer {
     private static let attrRE = try! NSRegularExpression(
         pattern: "([a-z:_-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'>]+))", options: [.caseInsensitive, .dotMatchesLineSeparators])
     private static let titleRE = try! NSRegularExpression(pattern: "<title[^>]*>(.*?)</title>", options: [.caseInsensitive, .dotMatchesLineSeparators])
-    private static let numRE = try! NSRegularExpression(pattern: "&#(x[0-9a-fA-F]+|[0-9]+);")
+    private static let numRE = try! NSRegularExpression(pattern: "&#([xX][0-9a-fA-F]+|[0-9]+);")
 
     static func parse(_ html: String, base: URL) -> (title: String?, description: String?, siteName: String?, image: URL?)? {
         func match(_ re: NSRegularExpression, _ s: String) -> [NSTextCheckingResult] {
@@ -123,7 +144,8 @@ actor LinkPreviewer {
         let site = pick(["og:site_name", "application-name"])
         var image: URL?
         if let v = pick(["og:image", "og:image:url", "og:image:secure_url", "twitter:image", "twitter:image:src", "image"]),
-           let abs = URL(string: v, relativeTo: base)?.absoluteURL, ["http", "https"].contains(abs.scheme) {
+           let abs = URL(string: v, relativeTo: base)?.absoluteURL,
+           let scheme = abs.scheme?.lowercased(), ["http", "https"].contains(scheme) {
             image = abs
         }
         if title == nil, desc == nil, image == nil { return nil }
@@ -135,7 +157,7 @@ actor LinkPreviewer {
         for m in numRE.matches(in: s, range: NSRange(s.startIndex..., in: s)).reversed() {
             guard let whole = Range(m.range, in: out), let g = Range(m.range(at: 1), in: out) else { continue }
             let v = String(out[g])
-            let code = v.hasPrefix("x") ? UInt32(v.dropFirst(), radix: 16) : UInt32(v)
+            let code = (v.hasPrefix("x") || v.hasPrefix("X")) ? UInt32(v.dropFirst(), radix: 16) : UInt32(v)
             out.replaceSubrange(whole, with: code.flatMap(Unicode.Scalar.init).map { String($0) } ?? "")
         }
         for (a, b) in [("&quot;", "\""), ("&#39;", "'"), ("&apos;", "'"), ("&lt;", "<"), ("&gt;", ">"), ("&nbsp;", " "), ("&amp;", "&")] {
@@ -202,16 +224,107 @@ actor LinkPreviewer {
     }
 }
 
-/// Stops redirects that lead somewhere private or go on for too long.
-private final class RedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+/// Fetches HTTP responses in chunks with a hard byte cap and blocks redirects to private addresses.
+private final class LimitedFetcher: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private struct State {
+        var maxBytes: Int
+        var truncateAtLimit: Bool
+        var data = Data()
+        var response: HTTPURLResponse?
+        var hops = 0
+        var truncated = false
+        var exceeded = false
+        var continuation: CheckedContinuation<(Data, HTTPURLResponse)?, Never>?
+    }
+
     private let lock = NSLock()
-    private var hops: [Int: Int] = [:]
+    private var states: [Int: State] = [:]
+    private lazy var session: URLSession = {
+        let c = URLSessionConfiguration.ephemeral
+        c.timeoutIntervalForRequest = 10
+        c.timeoutIntervalForResource = 15
+        c.httpCookieStorage = nil
+        c.urlCache = nil
+        return URLSession(configuration: c, delegate: self, delegateQueue: nil)
+    }()
+
+    func fetch(_ request: URLRequest, maxBytes: Int, truncateAtLimit: Bool) async -> (Data, HTTPURLResponse)? {
+        let task = session.dataTask(with: request)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                lock.lock()
+                states[task.taskIdentifier] = State(maxBytes: maxBytes, truncateAtLimit: truncateAtLimit, continuation: cont)
+                lock.unlock()
+                task.resume()
+            }
+        } onCancel: {
+            task.cancel()
+        }
+    }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        lock.lock(); let n = (hops[task.taskIdentifier] ?? 0) + 1; hops[task.taskIdentifier] = n; lock.unlock()
-        guard n <= 5, let url = request.url else { completionHandler(nil); return }
+        lock.lock()
+        let hops = (states[task.taskIdentifier]?.hops ?? 0) + 1
+        states[task.taskIdentifier]?.hops = hops
+        lock.unlock()
+        guard hops <= 5, let url = request.url else { completionHandler(nil); return }
         Task { completionHandler(await LinkPreviewer.isAllowed(url) ? request : nil) }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard let http = response as? HTTPURLResponse else { completionHandler(.cancel); return }
+        lock.lock()
+        guard var st = states[dataTask.taskIdentifier] else { lock.unlock(); completionHandler(.cancel); return }
+        st.response = http
+        if !st.truncateAtLimit, http.expectedContentLength > Int64(st.maxBytes) {
+            st.exceeded = true
+            states[dataTask.taskIdentifier] = st
+            lock.unlock()
+            completionHandler(.cancel)
+            return
+        }
+        if http.expectedContentLength > 0 {
+            st.data.reserveCapacity(min(Int(http.expectedContentLength), st.maxBytes))
+        }
+        states[dataTask.taskIdentifier] = st
+        lock.unlock()
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        guard var st = states[dataTask.taskIdentifier] else { lock.unlock(); return }
+        let remaining = st.maxBytes - st.data.count
+        if data.count <= remaining {
+            st.data.append(data)
+            states[dataTask.taskIdentifier] = st
+            lock.unlock()
+        } else if st.truncateAtLimit {
+            if remaining > 0 { st.data.append(data.prefix(remaining)) }
+            st.truncated = true
+            states[dataTask.taskIdentifier] = st
+            lock.unlock()
+            dataTask.cancel()
+        } else {
+            st.exceeded = true
+            states[dataTask.taskIdentifier] = st
+            lock.unlock()
+            dataTask.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        let st = states.removeValue(forKey: task.taskIdentifier)
+        lock.unlock()
+        guard let st, let cont = st.continuation else { return }
+        if !st.exceeded, let resp = st.response, (error == nil || st.truncated) {
+            cont.resume(returning: (st.data, resp))
+        } else {
+            cont.resume(returning: nil)
+        }
     }
 }
 
@@ -232,10 +345,11 @@ struct LinkPreviewCard: View {
         VStack(alignment: .leading, spacing: 0) {
             Color.clear.frame(width: 0, height: 0)
                 .task(id: urls) {
+                    preview = nil; url = nil; image = nil; loaded = false
                     for u in urls {
                         if let p = await LinkPreviewer.shared.preview(for: u), p.title != nil || p.description != nil || p.imageURL != nil {
                             preview = p; url = u
-                            if let i = p.imageURL, let d = await LinkPreviewer.shared.imageData(i) { image = NSImage(data: d) }
+                            if let i = p.imageURL { image = await LinkPreviewer.shared.image(i) }
                             break
                         }
                     }
