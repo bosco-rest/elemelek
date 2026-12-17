@@ -33,4 +33,8 @@ public struct IndexedRooms {
     public func insert(_ id: String) {
         defaults.set(Array(ids.union([id])), forKey: Self.key)
     }
+
+    public func clear() {
+        defaults.removeObject(forKey: Self.key)
+    }
 }

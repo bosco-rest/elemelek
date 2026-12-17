@@ -38,6 +38,9 @@ extension AppModel {
     /// seen after launch are the baseline, so nothing fires for what was already unread.
     func notifyAboutNew() {
         for e in rooms where !e.isSpace {
+            // Wait until the room's RoomInfo has loaded before recording a baseline, otherwise pre-existing unread
+            // counts jump from 0 -> N right after launch and flood macOS notifications.
+            guard roomInfos[e.id] != nil else { continue }
             let n = e.notifications
             defer { notifiedCounts[e.id] = n }
             guard let before = notifiedCounts[e.id], n > before else { continue }
@@ -77,6 +80,7 @@ extension AppModel {
 
     func watchTyping(_ room: Room) {
         typingNames = []
+        let roomID = room.id()
         let me = (try? client?.userId()) ?? ""
         typingHandle = room.subscribeToTypingNotifications(listener: TypingSink { [weak self] ids in
             Task { @MainActor in
@@ -85,7 +89,8 @@ extension AppModel {
                     let dn = (try? await room.memberDisplayName(userId: id)) ?? nil
                     names.append(dn ?? String(id.dropFirst().prefix { $0 != ":" }))
                 }
-                self?.typingNames = names
+                guard let self, self.currentRoom?.id() == roomID else { return }
+                self.typingNames = names
             }
         })
     }

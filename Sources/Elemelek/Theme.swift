@@ -273,4 +273,9 @@ struct Avatar: View {
         cache.setObject(img, forKey: url as NSString)
         return img
     }
+
+    func clear() {
+        client = nil
+        cache.removeAllObjects()
+    }
 }

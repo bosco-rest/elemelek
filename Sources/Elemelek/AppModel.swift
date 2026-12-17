@@ -38,8 +38,9 @@ final class RoomsListener: RoomListEntriesListener, @unchecked Sendable {
 
 @MainActor @Observable
 final class AppModel {
-    enum State { case starting, loggedOut, syncing }
+    enum State: Equatable { case starting, loggedOut, syncing, failed(String) }
     var state: State = .starting
+    private var startInFlight = false
     var error: String?
     var rooms: [RoomEntry] = []
     /// Your own picture on the homeserver.
@@ -117,6 +118,7 @@ final class AppModel {
 
     /// The stores belong to one device of one account; a new login makes a new device, so they start empty.
     func wipeStores() {
+        IndexedRooms().clear()
         for p in ["data", "cache", "search"] { try? FileManager.default.removeItem(at: baseDir.appendingPathComponent(p)) }
     }
 
@@ -125,6 +127,7 @@ final class AppModel {
             .sessionPaths(dataPath: baseDir.appendingPathComponent("data").path,
                           cachePath: baseDir.appendingPathComponent("cache").path)
             .withSearchIndexStore(path: baseDir.appendingPathComponent("search").path, password: nil)
+            .setSessionDelegate(sessionDelegate: KeychainSessionDelegate(store: sessions))
             .slidingSyncVersionBuilder(versionBuilder: .discoverNative)
             .threadsEnabled(enabled: true, threadSubscriptions: false)
             // Fetch a missing room key from the backup when a message fails to decrypt; the timeline then redraws it.
@@ -133,16 +136,30 @@ final class AppModel {
     }
 
     func start() async {
+        // WindowGroup re-runs `.task` when a closed window is reopened or a new window is created; never build a
+        // second Client against the same SQLite stores.
+        guard state == .starting, client == nil, !startInFlight else { return }
+        startInFlight = true
+        defer { startInFlight = false }
         guard let s = sessions.load() else { state = .loggedOut; return }
         do {
             let c = try await makeBuilder().homeserverUrl(url: s.homeserverUrl).build()
             try await c.restoreSession(session: Session(accessToken: s.accessToken, refreshToken: s.refreshToken,
                 userId: s.userId, deviceId: s.deviceId, homeserverUrl: s.homeserverUrl,
                 oauthData: nil, slidingSyncVersion: .native))
-            await begin(c)
+            await begin(c, fromLogin: false)
         } catch {
-            self.error = "\(error)"; state = .loggedOut
+            Log.session.error("restore session failed: \(error.localizedDescription, privacy: .public)")
+            self.error = "\(error)"
+            state = .failed("\(error)")
         }
+    }
+
+    func retryStart() async {
+        guard case .failed = state else { return }
+        error = nil
+        state = .starting
+        await start()
     }
 
     func login(server: String, user: String, password: String) async {
@@ -155,13 +172,13 @@ final class AppModel {
             let stored = StoredSession(accessToken: s.accessToken, refreshToken: s.refreshToken,
                 userId: s.userId, deviceId: s.deviceId, homeserverUrl: s.homeserverUrl)
             if !sessions.save(stored) { Log.session.error("could not save the session to the Keychain") }
-            await begin(c)
+            await begin(c, fromLogin: true)
         } catch {
             self.error = "\(error)"
         }
     }
 
-    func begin(_ c: Client) async {
+    func begin(_ c: Client, fromLogin: Bool = false) async {
         client = c
         AvatarStore.shared.client = c
         Task { myAvatar = await Log.session.attempt("load own avatar") { try await c.avatarUrl() } ?? nil }
@@ -187,7 +204,13 @@ final class AppModel {
             state = .syncing
             setUpNotifications()
         } catch {
-            self.error = "\(error)"; state = .loggedOut
+            Log.session.error("begin sync failed: \(error.localizedDescription, privacy: .public)")
+            tearDownSyncLifecycle()
+            handles = []
+            client = nil; syncService = nil; roomListService = nil; roomList = nil
+            AvatarStore.shared.client = nil
+            self.error = "\(error)"
+            state = fromLogin ? .loggedOut : .failed("\(error)")
         }
     }
 
@@ -206,10 +229,21 @@ final class AppModel {
         await Log.session.attempt("logout") { try await client?.logout() }
         sessions.clear()
         await syncService?.stop()
-        indexTask?.cancel(); indexStarted = false
-        infoHandles = [:]; roomInfos = [:]; handles = []; NSApp.dockTile.badgeLabel = nil
-        client = nil; syncService = nil; roomListService = nil; roomObjects = []; rooms = []; timeline = nil; thread = nil; selectedRoomID = nil
-        sidePanel = .none; threads = []; lightbox = nil
+        indexTask?.cancel(); indexTask = nil; indexStarted = false; indexDone = 0; indexTotal = 0
+        infoHandles.values.forEach { $0.cancel() }; infoHandles = [:]; roomInfos = [:]
+        typingHandle?.cancel(); typingHandle = nil; typingNames = []; typingSent = nil
+        threadHandle?.cancel(); threadHandle = nil
+        threadPageHandle?.cancel(); threadPageHandle = nil
+        threadService = nil; rawThreads = []; threads = []
+        searchHandle?.cancel(); searchHandle = nil; searchService = nil; rawHits = []; searchHits = []
+        verifyController?.setDelegate(delegate: nil); verifyController = nil; verifyDelegate = nil; verification = .idle
+        handles = []; notifiedCounts = [:]; myAvatar = nil; error = nil; recoveryMessage = nil
+        NSApp.dockTile.badgeLabel = nil
+        PasteRouter.current = nil
+        AvatarStore.shared.clear()
+        client = nil; syncService = nil; roomListService = nil; roomList = nil; currentRoom = nil
+        roomObjects = []; rooms = []; timeline = nil; thread = nil; selectedRoomID = nil
+        sidePanel = .none; lightbox = nil
         wipeStores()
         state = .loggedOut
     }
