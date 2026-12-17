@@ -13,9 +13,15 @@ struct DetailView: View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
                 header
+                if let err = model.error {
+                    ErrorBanner(message: err) { model.error = nil }
+                }
                 if let tl = model.timeline {
                     // A new room is a new list: scroll place, paging state and anchor must not carry over.
                     TimelineList(tl: tl, inThread: false).id(tl.id)
+                    if let err = tl.error {
+                        ErrorBanner(message: err) { tl.error = nil }
+                    }
                     TypingLine(names: model.typingNames)
                     Composer(tl: tl, inThread: false)
                 } else {
@@ -498,10 +504,11 @@ struct Composer: View {
     let inThread: Bool
     @State private var draft = ""
     @State private var dropTargeted = false
+    @State private var submitting = false
     @FocusState private var focused: Bool
 
     private var canSend: Bool {
-        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !tl.attachments.isEmpty
+        !submitting && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !tl.attachments.isEmpty)
     }
 
     var body: some View {
@@ -516,7 +523,9 @@ struct Composer: View {
                     }
                     Spacer()
                     IconButton(pic: "cross_mark", help: "Cancel", size: 24) {
-                        tl.replyingTo = nil; tl.editing = nil; draft = ""
+                        let wasEditing = tl.editing != nil
+                        tl.replyingTo = nil; tl.editing = nil
+                        if wasEditing { draft = "" }
                     }
                 }.padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 2)
             }
@@ -542,7 +551,9 @@ struct Composer: View {
                         guard ComposerEdit.shouldCancelComposeOnEscape(
                             isEditing: tl.editing != nil, isReplying: tl.replyingTo != nil)
                         else { return .ignored }
-                        tl.replyingTo = nil; tl.editing = nil; draft = ""
+                        let wasEditing = tl.editing != nil
+                        tl.replyingTo = nil; tl.editing = nil
+                        if wasEditing { draft = "" }
                         return .handled
                     }
                 if tl.sending { ProgressView().controlSize(.small).frame(width: 32, height: 32) }
@@ -582,8 +593,29 @@ struct Composer: View {
     private func send() {
         let t = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canSend else { return }
-        draft = ""
-        Task { await tl.send(t) }
+        submitting = true
+        Task {
+            let ok = await tl.send(t)
+            submitting = false
+            if ok { draft = "" }
+        }
+    }
+}
+
+struct ErrorBanner: View {
+    @Environment(\.zoomFactor) var zoom
+    let message: String
+    let dismiss: () -> Void
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.red)
+            Text(message).font(Theme.font(size: zoom * 12)).foregroundStyle(Theme.text).lineLimit(2)
+            Spacer(minLength: 0)
+            IconButton(pic: "cross_mark", help: "Dismiss", size: 22, action: dismiss)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(Theme.red.opacity(0.12))
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.red.opacity(0.25)).frame(height: 1) }
     }
 }
 
