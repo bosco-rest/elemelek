@@ -37,11 +37,25 @@ extension AppModel {
             await m.start()
         } catch {
             Log.timeline.error("open thread failed: \(error.localizedDescription, privacy: .public)")
-            self.error = "\(error)"
+            if threadOpening == mine { self.error = "\(error)" }
         }
     }
 
     func closeThread() { thread = nil; sidePanel = .none }
+
+    func resetThreadList() {
+        threadListGeneration += 1
+        threadDiffSink?.finish()
+        threadDiffSink = nil
+        threadHandle?.cancel()
+        threadHandle = nil
+        threadPageHandle?.cancel()
+        threadPageHandle = nil
+        threadService = nil
+        threadPaginating = false
+        rawThreads = []
+        threads = []
+    }
 
     /// All threads of the room, newest first, in the side panel.
     func showThreads() async {
@@ -54,15 +68,28 @@ extension AppModel {
     /// Follow the room's thread list: it feeds the side panel and the reply chips under thread roots on the timeline.
     func startThreadList(_ room: Room, allPages: Bool = false) async {
         if threadService == nil {
+            threadListGeneration += 1
+            let gen = threadListGeneration
+            threadDiffSink?.finish()
+            let (stream, sink) = AsyncStream.makeStream(of: (gen: Int, updates: [ThreadListUpdate]).self)
+            threadDiffSink = sink
             let svc = room.threadListService()
             threadService = svc
-            threadHandle = svc.subscribeToItemsUpdates(listener: ThreadItemsListener { [weak self] ups in
-                Task { @MainActor in self?.apply(ups) }
-            })
             rawThreads = svc.items()
             rebuildThreads()
+            Task { [weak self] in
+                for await batch in stream {
+                    guard let self, batch.gen == self.threadListGeneration else { continue }
+                    self.apply(batch.updates)
+                }
+            }
+            threadHandle = svc.subscribeToItemsUpdates(listener: ThreadItemsListener { ups in
+                sink.yield((gen, ups))
+            })
         }
-        guard let svc = threadService else { return }
+        guard let svc = threadService, !threadPaginating else { return }
+        threadPaginating = true
+        defer { threadPaginating = false }
         // For the timeline's chips every root counts, not only the newest page; stop if the room changes.
         var pages = 0
         repeat {
@@ -76,20 +103,23 @@ extension AppModel {
     func hideSidePanel() { thread = nil; sidePanel = .none }
 
     func apply(_ ups: [ThreadListUpdate]) {
-        for u in ups {
+        let out = rawThreads.apply(ups.map { u -> ListDiff<ThreadListItem> in
             switch u {
-            case .append(let v): rawThreads += v
-            case .clear: rawThreads = []
-            case .pushFront(let v): rawThreads.insert(v, at: 0)
-            case .pushBack(let v): rawThreads.append(v)
-            case .popFront: if !rawThreads.isEmpty { rawThreads.removeFirst() }
-            case .popBack: if !rawThreads.isEmpty { rawThreads.removeLast() }
-            case .insert(let i, let v): rawThreads.insert(v, at: Int(i))
-            case .set(let i, let v): rawThreads[Int(i)] = v
-            case .remove(let i): rawThreads.remove(at: Int(i))
-            case .truncate(let n): rawThreads = Array(rawThreads.prefix(Int(n)))
-            case .reset(let v): rawThreads = v
+            case .append(let v): .append(v)
+            case .clear: .clear
+            case .pushFront(let v): .pushFront(v)
+            case .pushBack(let v): .pushBack(v)
+            case .popFront: .popFront
+            case .popBack: .popBack
+            case .insert(let i, let v): .insert(Int(i), v)
+            case .set(let i, let v): .set(Int(i), v)
+            case .remove(let i): .remove(Int(i))
+            case .truncate(let n): .truncate(Int(n))
+            case .reset(let v): .reset(v)
             }
+        })
+        if out.outOfRange > 0 {
+            Log.sync.fault("thread list diff out of range (\(out.outOfRange, privacy: .public))")
         }
         rebuildThreads()
     }

@@ -58,6 +58,9 @@ final class AppModel {
     var threadService: ThreadListService?
     var threadHandle: TaskHandle?
     var threadPageHandle: TaskHandle?
+    var threadDiffSink: AsyncStream<(gen: Int, updates: [ThreadListUpdate])>.Continuation?
+    var threadListGeneration = 0
+    var threadPaginating = false
     var indexTask: Task<Void, Never>?
     var indexStarted = false
 
@@ -79,12 +82,17 @@ final class AppModel {
     var rawHits: [SearchServiceResult] = []
     var searchService: SearchService?
     var searchHandle: TaskHandle?
+    var searchDiffSink: AsyncStream<(gen: Int, updates: [SearchServiceResultsUpdate])>.Continuation?
+    var searchGeneration = 0
+    var searchActive = false
 
     var client: Client?
     var syncService: SyncService?
     var roomListService: RoomListService?
     var roomList: RoomList?
     var roomObjects: [Room] = []
+    var roomDiffSink: AsyncStream<(gen: Int, updates: [RoomListEntriesUpdate])>.Continuation?
+    var roomListGeneration = 0
     /// Display names of the people typing in the open room (not you).
     var typingNames: [String] = []
     var typingHandle: TaskHandle?
@@ -189,8 +197,19 @@ final class AppModel {
             roomListService = service
             let list = try await service.allRooms()
             roomList = list
-            let listener = RoomsListener { [weak self] updates in
-                Task { @MainActor in self?.apply(updates) }
+            roomListGeneration += 1
+            let roomGen = roomListGeneration
+            roomDiffSink?.finish()
+            let (roomStream, roomSink) = AsyncStream.makeStream(of: (gen: Int, updates: [RoomListEntriesUpdate]).self)
+            roomDiffSink = roomSink
+            Task { [weak self] in
+                for await batch in roomStream {
+                    guard let self, batch.gen == self.roomListGeneration else { continue }
+                    self.apply(batch.updates)
+                }
+            }
+            let listener = RoomsListener { updates in
+                roomSink.yield((roomGen, updates))
             }
             let res = list.entriesWithDynamicAdapters(pageSize: 200, listener: listener)
             _ = res.controller().setFilter(kind: .all(filters: [.nonLeft]))
@@ -226,6 +245,9 @@ final class AppModel {
 
     func logout() async {
         tearDownSyncLifecycle()
+        roomListGeneration += 1; roomDiffSink?.finish(); roomDiffSink = nil
+        resetThreadList()
+        searchGeneration += 1; searchDiffSink?.finish(); searchDiffSink = nil; searchActive = false
         await Log.session.attempt("logout") { try await client?.logout() }
         sessions.clear()
         await syncService?.stop()
@@ -250,27 +272,45 @@ final class AppModel {
 
 
     func apply(_ updates: [RoomListEntriesUpdate]) {
-        for u in updates {
+        let out = roomObjects.apply(updates.map { u -> ListDiff<Room> in
             switch u {
-            case .append(let v): roomObjects += v
-            case .clear: roomObjects = []
-            case .pushFront(let v): roomObjects.insert(v, at: 0)
-            case .pushBack(let v): roomObjects.append(v)
-            case .popFront: if !roomObjects.isEmpty { roomObjects.removeFirst() }
-            case .popBack: if !roomObjects.isEmpty { roomObjects.removeLast() }
-            case .insert(let i, let v): roomObjects.insert(v, at: Int(i))
-            case .set(let i, let v): roomObjects[Int(i)] = v
-            case .remove(let i): roomObjects.remove(at: Int(i))
-            case .truncate(let n): roomObjects = Array(roomObjects.prefix(Int(n)))
-            case .reset(let v): roomObjects = v
+            case .append(let v): .append(v)
+            case .clear: .clear
+            case .pushFront(let v): .pushFront(v)
+            case .pushBack(let v): .pushBack(v)
+            case .popFront: .popFront
+            case .popBack: .popBack
+            case .insert(let i, let v): .insert(Int(i), v)
+            case .set(let i, let v): .set(Int(i), v)
+            case .remove(let i): .remove(Int(i))
+            case .truncate(let n): .truncate(Int(n))
+            case .reset(let v): .reset(v)
             }
+        })
+        if out.outOfRange > 0 {
+            Log.sync.fault("room list diff out of range (\(out.outOfRange, privacy: .public))")
+        }
+        let activeIDs = Set(roomObjects.map { $0.id() })
+        for staleID in infoHandles.keys where !activeIDs.contains(staleID) {
+            infoHandles.removeValue(forKey: staleID)?.cancel()
+            roomInfos.removeValue(forKey: staleID)
         }
         for r in roomObjects where infoHandles[r.id()] == nil {
             let id = r.id()
             infoHandles[id] = r.subscribeToRoomInfoUpdates(listener: RoomInfoSink { [weak self] info in
-                Task { @MainActor in self?.roomInfos[id] = info; self?.rebuildRooms() }
+                Task { @MainActor in
+                    guard let self, self.infoHandles[id] != nil else { return }
+                    self.roomInfos[id] = info
+                    self.rebuildRooms()
+                }
             })
-            Task { if let info = await Log.sync.attempt("load room info", { try await r.roomInfo() }) { roomInfos[id] = info; rebuildRooms() } }
+            Task { [weak self] in
+                if let info = await Log.sync.attempt("load room info", { try await r.roomInfo() }) {
+                    guard let self, self.infoHandles[id] != nil else { return }
+                    self.roomInfos[id] = info
+                    self.rebuildRooms()
+                }
+            }
         }
         rebuildRooms()
         if !indexStarted, !roomObjects.isEmpty {
@@ -308,7 +348,7 @@ final class AppModel {
         let mine = roomOpening
         selectedRoomID = id
         timeline = nil; thread = nil; sidePanel = .none; typingHandle = nil; typingNames = []
-        threads = []; rawThreads = []; threadService = nil; threadHandle = nil; threadPageHandle = nil
+        resetThreadList()
         // The old room's rows and pictures are gone now; hand the freed pages back instead of keeping them.
         malloc_zone_pressure_relief(nil, 0)
         Task { await subscribeToOpenRoom() }
