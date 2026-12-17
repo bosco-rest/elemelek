@@ -76,7 +76,8 @@ private struct ThreadRow: View {
                     // The thread list keeps the event as first fetched; the room timeline retries decryption, so
                     // a root that is readable there is shown from there.
                     if entry.rootLocked, let r = model.timeline?.rows.first(where: { $0.eventID == entry.id }), !r.locked {
-                        Text(r.text).font(Theme.font(size: zoom * 13)).foregroundStyle(Theme.text).lineLimit(2)
+                        let resolved = r.text.isEmpty ? (r.media?.name ?? entry.rootText) : r.text
+                        Text(resolved).font(Theme.font(size: zoom * 13)).foregroundStyle(Theme.text).lineLimit(2)
                             .multilineTextAlignment(.leading)
                     } else if entry.rootLocked {
                         LockedLine(text: entry.rootText)
