@@ -29,12 +29,35 @@ struct ElemelekApp: App {
 
 struct RootView: View {
     @Environment(AppModel.self) var model
+    @State private var confirmLogout = false
     var body: some View {
         Group {
             switch model.state {
             case .starting: ProgressView().frame(minWidth: 400, minHeight: 300).background(Theme.background)
             case .loggedOut: LoginView()
             case .syncing: MainView()
+            case .failed(let message):
+                VStack(spacing: 14) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 32)).foregroundStyle(Theme.orange)
+                    Text("Couldn't reconnect to your homeserver")
+                        .font(Theme.font(size: 16, weight: .semibold)).foregroundStyle(Theme.text)
+                    Text(message)
+                        .font(Theme.font(size: 12)).foregroundStyle(Theme.dim)
+                        .multilineTextAlignment(.center).lineLimit(4).frame(maxWidth: 380)
+                    HStack(spacing: 10) {
+                        Button("Try again") { Task { await model.retryStart() } }
+                            .buttonStyle(KitButton(prominent: true)).keyboardShortcut(.defaultAction)
+                        Button("Log out…") { confirmLogout = true }
+                            .buttonStyle(KitButton(tint: Theme.red))
+                    }
+                }
+                .padding(28)
+                .frame(minWidth: 440, maxWidth: .infinity, minHeight: 320, maxHeight: .infinity)
+                .background(Theme.background)
+                .confirmationDialog("Log out of Elemelek?", isPresented: $confirmLogout) {
+                    Button("Log out", role: .destructive) { Task { await model.logout() } }
+                } message: { Text("Signing in again creates a new session. Encrypted history needs your recovery key afterwards.") }
             }
         }
         .environment(\.zoomFactor, CGFloat(model.zoom))

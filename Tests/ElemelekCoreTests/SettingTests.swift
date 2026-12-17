@@ -33,5 +33,7 @@ import Testing
         let rooms = IndexedRooms(d)
         rooms.insert("!a:x"); rooms.insert("!b:x"); rooms.insert("!a:x")
         #expect(rooms.ids == ["!a:x", "!b:x"])
+        rooms.clear()
+        #expect(rooms.ids.isEmpty)
     }
 }
