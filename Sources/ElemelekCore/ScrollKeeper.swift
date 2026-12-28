@@ -55,6 +55,9 @@ public struct ScrollKeeper<ID: Hashable & Sendable>: Sendable {
     private var tops: [ID: Double] = [:]
     /// Where the rows that are not laid out now were last. One that comes back to the same place does not say so.
     private var away: [ID: Double] = [:]
+    /// The rows on show. The list also has rows it does not show say where they are, and never takes that back: such a
+    /// place goes stale, and the row must not be taken for the one being read when the reader scrolls by there.
+    private var shown: Set<ID> = []
     /// Older messages are in the list, but its height does not show them yet.
     private var olderCame = false
     /// Corrections made since the reader's hand or a change; bounded, so a list that never agrees is left alone.
@@ -133,11 +136,15 @@ public struct ScrollKeeper<ID: Hashable & Sendable>: Sendable {
 
     /// A row is laid out again, or for the first time.
     public mutating func rowAppeared(_ id: ID) -> Move {
-        guard tops[id] == nil, let top = away.removeValue(forKey: id) else { return .none }
-        return rowMoved(id, top: top)
+        let new = shown.insert(id).inserted
+        if tops[id] == nil, let top = away.removeValue(forKey: id) { return rowMoved(id, top: top) }
+        // It said where it is before it was on show; only now may it be the first in view.
+        if new, tops[id] != nil, !followsEnd, !readerScrolls, !unsettled, choosing { hold() }
+        return .none
     }
 
     public mutating func rowGone(_ id: ID) {
+        shown.remove(id)
         if let top = tops.removeValue(forKey: id) { away[id] = top }
     }
 
@@ -152,7 +159,7 @@ public struct ScrollKeeper<ID: Hashable & Sendable>: Sendable {
         if !new.contains(h.id) {
             // The row being read is gone: stay with a neighbour, or go to the end when all of that history is.
             tops = tops.filter { new.contains($0.key) }
-            guard !tops.isEmpty else { follow(); return .toEnd }
+            guard tops.keys.contains(where: shown.contains) else { follow(); return .toEnd }
             hold()
         }
         return .none
@@ -193,7 +200,7 @@ public struct ScrollKeeper<ID: Hashable & Sendable>: Sendable {
     /// there is a choice: it may lose its header once older messages stand above it.
     private mutating func hold() {
         guard let g = geometry else { return }
-        var rows = tops
+        var rows = tops.filter { shown.contains($0.key) }
         if rows.count > 1, let oldest { rows[oldest] = nil }
         guard let best = rows.filter({ $0.value >= g.offset && $0.value < g.offset + g.viewport }).min(by: { $0.value < $1.value })
                 ?? rows.filter({ $0.value < g.offset }).max(by: { $0.value < $1.value })

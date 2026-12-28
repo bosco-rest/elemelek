@@ -10,7 +10,7 @@ struct ScrollKeeperTests {
         var k = Keeper()
         _ = k.rowsChanged(rows)
         _ = k.scrolled(to: G(offset: Double(rows.count) * 100 - 300, content: Double(rows.count) * 100, viewport: 300))
-        for (i, r) in rows.enumerated() { _ = k.rowMoved(r, top: Double(i) * 100) }
+        for (i, r) in rows.enumerated() { _ = k.rowMoved(r, top: Double(i) * 100); _ = k.rowAppeared(r) }
         _ = k.settled(heldTop: nil)
         scroll(&k, to: offset, content: Double(rows.count) * 100)
         return k
@@ -162,7 +162,7 @@ struct ScrollKeeperTests {
         _ = k.rowsChanged(["a", "tall", "c", "d"])
         _ = k.scrolled(to: G(offset: 1300, content: 1600, viewport: 300))
         _ = k.settled(heldTop: nil)
-        for (id, top) in [("a", 0.0), ("tall", 100), ("c", 1000), ("d", 1100)] { _ = k.rowMoved(id, top: top) }
+        for (id, top) in [("a", 0.0), ("tall", 100), ("c", 1000), ("d", 1100)] { _ = k.rowMoved(id, top: top); _ = k.rowAppeared(id) }
         _ = k.readerScrolls(true)
         _ = k.scrolled(to: G(offset: 400, content: 1600, viewport: 300))
         _ = k.readerScrolls(false)
@@ -201,6 +201,31 @@ struct ScrollKeeperTests {
         #expect(k.held == Keeper.Held(id: "c", top: 10))
     }
 
+    /// The list has a row far below say where it is without showing it, and never says that this is no longer so. The
+    /// reader who scrolls to that very place does not read that row.
+    @Test func rowThatIsNotOnShowIsNeverTheOneBeingRead() {
+        var k = keeper(rows: ten, at: 700)
+        k.rowGone("j")
+        _ = k.rowMoved("j", top: 205)
+        scroll(&k, to: 201, content: 1000)
+        #expect(k.held == Keeper.Held(id: "d", top: 99))
+    }
+
+    /// Rows say where they are just before they are on show; the first in view is chosen once it is.
+    @Test func rowLaidOutRightAfterAScrollIsHeldOnceItIsOnShow() {
+        var k = Keeper()
+        _ = k.rowsChanged(ten)
+        _ = k.scrolled(to: G(offset: 700, content: 1000, viewport: 300))
+        _ = k.settled(heldTop: nil)
+        for (id, top) in [("h", 700.0), ("e", 400)] { _ = k.rowMoved(id, top: top); _ = k.rowAppeared(id) }
+        scroll(&k, to: 250, content: 1000)
+        #expect(k.held == Keeper.Held(id: "e", top: 150))
+        #expect(k.rowMoved("d", top: 300) == .none)
+        #expect(k.held?.id == "e")
+        #expect(k.rowAppeared("d") == .none)
+        #expect(k.held == Keeper.Held(id: "d", top: 50))
+    }
+
     /// Things looked settled, yet the list was not done: a row of older messages laid out only now, where the reader's row
     /// was, is not what they read. Nobody scrolled.
     @Test func rowLaidOutLateDoesNotTakeThePlaceOfTheOneBeingRead() {
@@ -208,6 +233,7 @@ struct ScrollKeeperTests {
         _ = k.rowsChanged(["x", "y"] + ten)
         #expect(k.settled(heldTop: 300) == .none)
         _ = k.rowMoved("y", top: 260)
+        _ = k.rowAppeared("y")
         #expect(k.held == Keeper.Held(id: "d", top: 50))
         #expect(k.unsettled, "where the row went is still to be found out")
         #expect(k.settled(heldTop: 500) == .to(450))
@@ -228,6 +254,7 @@ struct ScrollKeeperTests {
         _ = k.readerScrolls(true)
         _ = k.rowsChanged((0..<20).map { "x\($0)" } + ten)
         #expect(k.rowMoved("x3", top: 300) == .none)
+        _ = k.rowAppeared("x3")
         #expect(k.rowMoved("d", top: 2300) == .none)
         #expect(k.scrolled(to: G(offset: 250, content: 3000, viewport: 300)) == .to(2250))
         #expect(k.held?.id == "d")
@@ -246,6 +273,7 @@ struct ScrollKeeperTests {
         _ = k.scrolled(to: G(offset: 250, content: 1000, viewport: 300))
         _ = k.rowsChanged((0..<20).map { "x\($0)" } + ten)
         _ = k.rowMoved("x3", top: 300)
+        _ = k.rowAppeared("x3")
         if rowReported { _ = k.rowMoved("d", top: 2300) }
         #expect(k.readerScrolls(false) == .none)
         #expect(k.held == Keeper.Held(id: "d", top: 50))
@@ -264,7 +292,7 @@ struct ScrollKeeperTests {
         _ = k.rowsChanged(["a", "tall", "c", "d"])
         _ = k.scrolled(to: G(offset: 1000, content: 1400, viewport: 400))
         _ = k.settled(heldTop: nil)
-        for (id, top) in [("a", 0.0), ("tall", 100), ("c", 800), ("d", 900)] { _ = k.rowMoved(id, top: top) }
+        for (id, top) in [("a", 0.0), ("tall", 100), ("c", 800), ("d", 900)] { _ = k.rowMoved(id, top: top); _ = k.rowAppeared(id) }
         scroll(&k, to: 450, content: 1400, viewport: 400)
         #expect(k.held == Keeper.Held(id: "c", top: 350))
         _ = k.scrolled(to: G(offset: 450, content: 1400, viewport: 300))
