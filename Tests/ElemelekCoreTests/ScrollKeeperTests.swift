@@ -311,6 +311,14 @@ struct ScrollKeeperTests {
         #expect(k.followsEnd)
     }
 
+    /// What is left only said where it is and was never on show: there is no neighbour to stay with.
+    @Test func droppedHistoryGoesToTheEndWhenNothingLeftIsOnShow() {
+        var k = keeper(rows: ten, at: 250)
+        _ = k.rowMoved("new", top: 260)
+        #expect(k.rowsChanged(["new"]) == .toEnd)
+        #expect(k.followsEnd)
+    }
+
     @Test func givesUpOnAListThatNeverAgrees() {
         var k = keeper(rows: ten, at: 700)
         _ = k.scrolled(to: G(offset: 700, content: 1100, viewport: 300))
