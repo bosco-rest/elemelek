@@ -1,0 +1,223 @@
+import Testing
+@testable import ElemelekCore
+
+struct ScrollKeeperTests {
+    typealias Keeper = ScrollKeeper<String>
+    typealias G = Keeper.Geometry
+
+    /// Rows 100 points high, a, b, c…, in a viewport of 300.
+    private func keeper(rows: [String], at offset: Double) -> Keeper {
+        var k = Keeper()
+        _ = k.rowsChanged(rows)
+        _ = k.scrolled(to: G(offset: Double(rows.count) * 100 - 300, content: Double(rows.count) * 100, viewport: 300))
+        for (i, r) in rows.enumerated() { _ = k.rowMoved(r, top: Double(i) * 100) }
+        _ = k.settled(heldTop: nil)
+        scroll(&k, to: offset, content: Double(rows.count) * 100)
+        return k
+    }
+    private func scroll(_ k: inout Keeper, to offset: Double, content: Double, viewport: Double = 300) {
+        _ = k.readerScrolls(true)
+        _ = k.scrolled(to: G(offset: offset, content: content, viewport: viewport))
+        _ = k.readerScrolls(false)
+    }
+    private let ten = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"]
+
+    @Test func atEndGivesOrTakesANudge() {
+        #expect(G(offset: 700, content: 1000, viewport: 300).isAtEnd)
+        #expect(G(offset: 670, content: 1000, viewport: 300).isAtEnd)
+        #expect(!G(offset: 600, content: 1000, viewport: 300).isAtEnd)
+        #expect(G(offset: 0, content: 200, viewport: 300).isAtEnd)
+        #expect(G(offset: 640, content: 1000, viewport: 300, zoom: 2).isAtEnd)
+    }
+
+    @Test func opensAtTheEnd() {
+        var k = Keeper()
+        #expect(k.scrolled(to: G(offset: 0, content: 1000, viewport: 300)) == .toEnd)
+        #expect(k.scrolled(to: G(offset: 700, content: 1000, viewport: 300)) == .none)
+    }
+
+    @Test func followsANewMessageAndAnyOtherGrowth() {
+        var k = keeper(rows: ten, at: 700)
+        #expect(k.scrolled(to: G(offset: 700, content: 1080, viewport: 300)) == .toEnd)
+        #expect(k.scrolled(to: G(offset: 780, content: 1080, viewport: 300)) == .none)
+        #expect(k.scrolled(to: G(offset: 780, content: 1080, viewport: 250)) == .toEnd)
+    }
+
+    /// The list puts an old offset back after it changed size; that is not the reader letting go.
+    @Test func offsetThatFallsRightAfterAResizeIsPutBack() {
+        var k = keeper(rows: ten, at: 700)
+        _ = k.scrolled(to: G(offset: 780, content: 1080, viewport: 300))
+        #expect(k.scrolled(to: G(offset: 600, content: 1080, viewport: 300)) == .toEnd)
+        #expect(k.followsEnd)
+    }
+
+    @Test func offsetThatFallsByItselfIsSomebodysHand() {
+        var k = keeper(rows: ten, at: 700)
+        #expect(k.scrolled(to: G(offset: 400, content: 1000, viewport: 300)) == .none)
+        #expect(!k.followsEnd)
+        #expect(k.held == Keeper.Held(id: "e", top: 0))
+    }
+
+    @Test func readerWhoCameBackFollowsAgain() {
+        var k = keeper(rows: ten, at: 300)
+        #expect(!k.followsEnd)
+        scroll(&k, to: 690, content: 1000)
+        #expect(k.followsEnd)
+        #expect(k.scrolled(to: G(offset: 690, content: 1080, viewport: 300)) == .toEnd)
+    }
+
+    /// Estimated heights shrank after the hand let go: the reader is at the end, though nothing scrolled.
+    @Test func endReachedByShrinkingCounts() {
+        var k = keeper(rows: ten, at: 600)
+        #expect(!k.followsEnd)
+        _ = k.scrolled(to: G(offset: 600, content: 910, viewport: 300))
+        _ = k.settled(heldTop: 600)
+        #expect(k.followsEnd)
+    }
+
+    /// While older messages come in, the guessed height can shrink so far that the view touches the end for a moment.
+    @Test func endTouchedWhileTheRowIsElsewhereDoesNotCount() {
+        var k = keeper(rows: ten, at: 250)
+        _ = k.scrolled(to: G(offset: 250, content: 1500, viewport: 300))
+        k.rowGone("d")
+        _ = k.scrolled(to: G(offset: 250, content: 550, viewport: 300))
+        #expect(k.settled(heldTop: nil) == .toRow("d"))
+        #expect(!k.followsEnd)
+    }
+
+    @Test func messageDuringAScrollIsShownWhenTheHandStops() {
+        var k = keeper(rows: ten, at: 700)
+        _ = k.readerScrolls(true)
+        #expect(k.scrolled(to: G(offset: 700, content: 1100, viewport: 300)) == .none)
+        #expect(k.readerScrolls(false) == .toEnd)
+    }
+
+    @Test func ownMessageGoesToTheEndFromHistory() {
+        var k = keeper(rows: ten, at: 200)
+        #expect(k.sent() == .toEnd)
+        #expect(k.followsEnd && k.held == nil)
+    }
+
+    @Test func messageBelowDoesNotMoveAReaderInHistory() {
+        var k = keeper(rows: ten, at: 250)
+        #expect(k.held == Keeper.Held(id: "d", top: 50))
+        _ = k.rowsChanged(ten + ["k"])
+        #expect(k.scrolled(to: G(offset: 250, content: 1100, viewport: 300)) == .none)
+        #expect(k.settled(heldTop: 300) == .none)
+        #expect(k.held == Keeper.Held(id: "d", top: 50))
+    }
+
+    @Test func olderMessagesKeepTheRow() {
+        var k = keeper(rows: ten, at: 250)
+        _ = k.rowsChanged(["x", "y"] + ten)
+        // At first by as much as the content grew, then by where the row really is.
+        #expect(k.scrolled(to: G(offset: 250, content: 1220, viewport: 300)) == .to(470))
+        _ = k.scrolled(to: G(offset: 470, content: 1220, viewport: 300))
+        #expect(k.rowMoved("d", top: 500) == .to(450))
+    }
+
+    @Test func olderMessagesKeepTheRowInTheMiddleOfAScroll() {
+        var k = keeper(rows: ten, at: 250)
+        _ = k.readerScrolls(true)
+        _ = k.scrolled(to: G(offset: 230, content: 1000, viewport: 300))
+        _ = k.rowsChanged(["x", "y"] + ten)
+        #expect(k.scrolled(to: G(offset: 230, content: 1200, viewport: 300)) == .to(430))
+        _ = k.scrolled(to: G(offset: 430, content: 1200, viewport: 300))
+        _ = k.rowMoved("d", top: 500)
+        // The hand leads again.
+        #expect(k.scrolled(to: G(offset: 400, content: 1200, viewport: 300)) == .none)
+    }
+
+    @Test func pictureAboveKeepsTheRow() {
+        var k = keeper(rows: ten, at: 250)
+        _ = k.scrolled(to: G(offset: 250, content: 1150, viewport: 300))
+        #expect(k.rowMoved("d", top: 450) == .to(400))
+    }
+
+    @Test func rowThatWasNotLaidOutIsBroughtUpAndThenPutInItsPlace() {
+        var k = keeper(rows: ten, at: 250)
+        _ = k.scrolled(to: G(offset: 250, content: 2000, viewport: 300))
+        k.rowGone("d")
+        #expect(k.settled(heldTop: nil) == .toRow("d"))
+        #expect(k.unsettled)
+        _ = k.scrolled(to: G(offset: 900, content: 2000, viewport: 300))
+        #expect(k.settled(heldTop: 900) == .to(850))
+    }
+
+    /// What the row said on the way is out of date; what is on screen counts.
+    @Test func measuredPlaceWinsOverTheReportedOne() {
+        var k = keeper(rows: ten, at: 250)
+        _ = k.scrolled(to: G(offset: 250, content: 1150, viewport: 300))
+        #expect(k.rowMoved("d", top: 450) == .to(400))
+        _ = k.scrolled(to: G(offset: 400, content: 1150, viewport: 300))
+        #expect(k.settled(heldTop: 420) == .to(370))
+        _ = k.scrolled(to: G(offset: 370, content: 1150, viewport: 300))
+        #expect(k.settled(heldTop: 420) == .none)
+        #expect(!k.unsettled)
+    }
+
+    /// A picture taller than the window: it is what is being read, not the row under it, which is out of sight.
+    @Test func rowThatFillsTheViewIsHeldNotTheOneBelowIt() {
+        var k = ScrollKeeper<String>()
+        _ = k.rowsChanged(["a", "tall", "c", "d"])
+        _ = k.scrolled(to: G(offset: 1300, content: 1600, viewport: 300))
+        _ = k.settled(heldTop: nil)
+        for (id, top) in [("a", 0.0), ("tall", 100), ("c", 1000), ("d", 1100)] { _ = k.rowMoved(id, top: top) }
+        _ = k.readerScrolls(true)
+        _ = k.scrolled(to: G(offset: 400, content: 1600, viewport: 300))
+        _ = k.readerScrolls(false)
+        #expect(k.held == .init(id: "tall", top: -300))
+    }
+
+    /// Giving up on a list that never agreed must not spoil what comes after.
+    @Test func givingUpOnceDoesNotGiveUpForGood() {
+        var k = keeper(rows: ten, at: 250)
+        _ = k.scrolled(to: G(offset: 250, content: 1150, viewport: 300))
+        for _ in 0..<20 where k.unsettled { _ = k.settled(heldTop: nil) }
+        #expect(!k.unsettled)
+        _ = k.scrolled(to: G(offset: 250, content: 1300, viewport: 300))
+        #expect(k.settled(heldTop: nil) != .none)
+        #expect(k.unsettled)
+    }
+
+    /// A row fetched from far away shows where it is now; the place it had before it left must not win.
+    @Test func fetchedRowIsNotSentBackToItsOldPlace() {
+        var k = keeper(rows: ten, at: 250)
+        _ = k.scrolled(to: G(offset: 250, content: 1150, viewport: 300))
+        k.rowGone("d")
+        #expect(k.settled(heldTop: nil) == .toRow("d"))
+        _ = k.scrolled(to: G(offset: 900, content: 2000, viewport: 300))
+        #expect(k.rowAppeared("d") == .none)
+        #expect(k.settled(heldTop: 900) == .to(850))
+    }
+
+    /// A row that comes back to where it was says nothing of its place.
+    @Test func rowThatComesBackIsRemembered() {
+        var k = keeper(rows: ten, at: 700)
+        k.rowGone("c")
+        scroll(&k, to: 190, content: 1000)
+        #expect(k.held?.id == "d")
+        _ = k.rowAppeared("c")
+        #expect(k.held == Keeper.Held(id: "c", top: 10))
+    }
+
+    @Test func deletedRowHandsOverToANeighbour() {
+        var k = keeper(rows: ten, at: 250)
+        #expect(k.rowsChanged(ten.filter { $0 != "d" }) == .none)
+        #expect(k.held?.id == "e")
+    }
+
+    @Test func droppedHistoryGoesToTheEnd() {
+        var k = keeper(rows: ten, at: 250)
+        #expect(k.rowsChanged(["new"]) == .toEnd)
+        #expect(k.followsEnd)
+    }
+
+    @Test func givesUpOnAListThatNeverAgrees() {
+        var k = keeper(rows: ten, at: 700)
+        _ = k.scrolled(to: G(offset: 700, content: 1100, viewport: 300))
+        var moves = 0
+        while k.unsettled, moves < 20 { _ = k.settled(heldTop: nil); moves += 1 }
+        #expect(moves < 8)
+    }
+}

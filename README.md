@@ -32,7 +32,7 @@ macOS 15 or later. Building needs a Swift 6 toolchain (Xcode or the Command Line
 ```sh
 scripts/make-app.sh          # release build -> .build/Elemelek.app
 scripts/make-app.sh debug    # debug build
-swift test                   # unit tests of the core
+swift test                   # unit tests of the core, and the conversation view in an off-screen window
 ```
 
 The script builds with SwiftPM and assembles an ad-hoc signed app bundle. There is no Xcode project.
@@ -53,7 +53,7 @@ attaches the DMG to a new [release](https://github.com/bosco-rest/elemelek/relea
 ```
 Sources/Elemelek/      app: models, views, Matrix SDK glue, Keychain session
 Sources/ElemelekCore/  pure logic with no UI or SDK: Markdown blocks, syntax highlighting, link finding, settings
-Tests/                 tests for the core (`swift test`)
+Tests/                 tests for the core, and for scrolling in the real views (`swift test`)
 Resources/             app icon, localizations, Fluent Emoji graphics
 scripts/               bundling: app and DMG
 .github/               CI and releases

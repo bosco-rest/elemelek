@@ -20,5 +20,14 @@ let package = Package(
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(name: "ElemelekCoreTests", dependencies: ["ElemelekCore"]),
+        // The real views in a real window, over a fake SDK timeline: scrolling cannot be checked as a pure function.
+        .testTarget(
+            name: "ElemelekTests",
+            dependencies: [
+                "Elemelek",
+                .product(name: "MatrixRustSDK", package: "matrix-rust-components-swift"),
+            ],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
     ]
 )
