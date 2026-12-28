@@ -107,7 +107,7 @@ public struct ScrollKeeper<ID: Hashable & Sendable>: Sendable {
         if readerScrolls || !unsettled, let old {
             if new.isAtEnd { follow() } else if new.offset < old.offset { followsEnd = false }
             if !followsEnd, !unsettled { hold(); choosing = true }
-            return unsettled ? restore() : .none
+            return unsettled ? correctOnce() : .none
         }
         return restore()
     }
@@ -119,8 +119,7 @@ public struct ScrollKeeper<ID: Hashable & Sendable>: Sendable {
         if readerScrolls {
             // One correction is due in the middle of a scroll, for older messages that came; then the hand leads again.
             guard unsettled, id == held?.id else { return .none }
-            unsettled = false
-            return restore()
+            return correctOnce()
         }
         if !unsettled {
             // Rows are laid out a moment after a scroll stops: this one may be the first in view.
@@ -200,6 +199,19 @@ public struct ScrollKeeper<ID: Hashable & Sendable>: Sendable {
         held = Held(id: best.key, top: best.value - g.offset)
     }
 
+    /// The held row said where older messages pushed it, but the height does not show them yet. The old end is not where
+    /// the row is, so there is nowhere to go until the content grows.
+    private var awaitsGrowth: Bool {
+        guard olderCame, let g = geometry, let h = held, let top = tops[h.id] else { return false }
+        return top - h.top > max(g.content - g.viewport, 0)
+    }
+
+    /// The correction due in the middle of a scroll. Spent once the row's place is known and can be reached.
+    private mutating func correctOnce() -> Move {
+        if let h = held, tops[h.id] != nil, !awaitsGrowth { unsettled = false }
+        return restore()
+    }
+
     /// The move that puts the reader back where they belong, if they are not there.
     private func restore() -> Move {
         guard let g = geometry else { return .none }
@@ -207,8 +219,7 @@ public struct ScrollKeeper<ID: Hashable & Sendable>: Sendable {
         // Not laid out (yet): `settled` asks for it if it stays so.
         guard let h = held, let top = tops[h.id] else { return .none }
         let end = max(g.content - g.viewport, 0)
-        // The height does not show the older messages yet. The old end is not where the row is; wait for the growth.
-        if olderCame, top - h.top > end { return .none }
+        if awaitsGrowth { return .none }
         let offset = min(max(top - h.top, 0), end)
         return abs(offset - g.offset) > 0.5 ? .to(offset) : .none
     }

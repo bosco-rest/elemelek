@@ -222,6 +222,21 @@ struct ScrollKeeperTests {
         #expect(k.scrolled(to: G(offset: 250, content: 3000, viewport: 300)) == .to(2250))
     }
 
+    /// The same while the hand is on the wheel: the one correction due then waits for the growth, and is made once.
+    @Test func olderMessagesInTheMiddleOfAScrollWaitForTheGrowthToo() {
+        var k = keeper(rows: ten, at: 250)
+        _ = k.readerScrolls(true)
+        _ = k.rowsChanged((0..<20).map { "x\($0)" } + ten)
+        #expect(k.rowMoved("x3", top: 300) == .none)
+        #expect(k.rowMoved("d", top: 2300) == .none)
+        #expect(k.scrolled(to: G(offset: 250, content: 3000, viewport: 300)) == .to(2250))
+        #expect(k.held?.id == "d")
+        _ = k.scrolled(to: G(offset: 2250, content: 3000, viewport: 300))
+        // The hand leads again.
+        #expect(k.scrolled(to: G(offset: 2200, content: 3000, viewport: 300)) == .none)
+        #expect(k.held == Keeper.Held(id: "d", top: 100))
+    }
+
     /// The window got so low that the row being read is under its edge: the list would not keep it laid out there.
     @Test func lowerWindowHoldsARowThatIsStillInView() {
         var k = Keeper()
