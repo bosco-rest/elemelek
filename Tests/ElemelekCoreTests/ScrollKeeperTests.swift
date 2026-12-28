@@ -237,6 +237,27 @@ struct ScrollKeeperTests {
         #expect(k.held == Keeper.Held(id: "d", top: 100))
     }
 
+    /// The hand lets go between the older messages coming and the list growing: what is laid out then is no choice of
+    /// the reader's, whether or not their row has said where it went.
+    @Test(arguments: [false, true])
+    func handLiftedBeforeTheGrowthKeepsTheRow(rowReported: Bool) {
+        var k = keeper(rows: ten, at: 400)
+        _ = k.readerScrolls(true)
+        _ = k.scrolled(to: G(offset: 250, content: 1000, viewport: 300))
+        _ = k.rowsChanged((0..<20).map { "x\($0)" } + ten)
+        _ = k.rowMoved("x3", top: 300)
+        if rowReported { _ = k.rowMoved("d", top: 2300) }
+        #expect(k.readerScrolls(false) == .none)
+        #expect(k.held == Keeper.Held(id: "d", top: 50))
+        #expect(k.unsettled)
+        #expect(k.scrolled(to: G(offset: 250, content: 3000, viewport: 300)) == .to(2250))
+        _ = k.scrolled(to: G(offset: 2250, content: 3000, viewport: 300))
+        #expect(k.settled(heldTop: 2300) == .none)
+        // Made up for: the next scroll chooses as ever.
+        scroll(&k, to: 2100, content: 3000)
+        #expect(k.held == Keeper.Held(id: "d", top: 200))
+    }
+
     /// The window got so low that the row being read is under its edge: the list would not keep it laid out there.
     @Test func lowerWindowHoldsARowThatIsStillInView() {
         var k = Keeper()

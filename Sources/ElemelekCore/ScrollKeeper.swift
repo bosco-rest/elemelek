@@ -71,6 +71,8 @@ public struct ScrollKeeper<ID: Hashable & Sendable>: Sendable {
         // Older messages that came just before or during the scroll still have to be made up for.
         if !olderCame { unsettled = false }
         guard !on, let g = geometry else { return .none }
+        // They are not made up for yet: the rows laid out now are not the ones the reader sees, so none is chosen.
+        if olderCame, unsettled, !followsEnd { return .none }
         if g.isAtEnd { follow(); return .none }
         // Still following, yet not at the end: a message came while the hand was on the wheel.
         if followsEnd { return .toEnd }
