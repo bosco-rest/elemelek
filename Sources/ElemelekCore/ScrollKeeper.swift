@@ -92,6 +92,9 @@ public struct ScrollKeeper<ID: Hashable & Sendable>: Sendable {
         geometry = new
         let resized = old.map { !new.sameSize(as: $0) } ?? true
         if resized, !readerScrolls { unsettled = true }
+        // The row being read is under the lower edge of a window that got lower, where the list does not keep it laid
+        // out: stay with one that is still in view.
+        if let old, new.viewport < old.viewport, !readerScrolls, let h = held, h.top >= new.viewport { hold() }
         if olderCame, !followsEnd, let h = held, tops[h.id] == nil, let old, new.content > old.content {
             // They push the reader's row out of the part that is laid out, so nothing says where it went until the
             // view follows: by as much as the content grew. Where the row really is then corrects the rest.
@@ -203,7 +206,10 @@ public struct ScrollKeeper<ID: Hashable & Sendable>: Sendable {
         if followsEnd { return g.below > 1 ? .toEnd : .none }
         // Not laid out (yet): `settled` asks for it if it stays so.
         guard let h = held, let top = tops[h.id] else { return .none }
-        let offset = min(max(top - h.top, 0), max(g.content - g.viewport, 0))
+        let end = max(g.content - g.viewport, 0)
+        // The height does not show the older messages yet. The old end is not where the row is; wait for the growth.
+        if olderCame, top - h.top > end { return .none }
+        let offset = min(max(top - h.top, 0), end)
         return abs(offset - g.offset) > 0.5 ? .to(offset) : .none
     }
 }

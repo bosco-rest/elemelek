@@ -119,7 +119,9 @@ final class ScrollHolder {
         guard keeper.unsettled else { return }
         settling?.cancel()
         settling = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(150))
+            // In short steps, each a turn of the main thread: when it is busy, one sleep would be over before the list had
+            // its turn to lay rows out, and the tries to find the held row would run out.
+            for _ in 0..<5 where !Task.isCancelled { try? await Task.sleep(for: .milliseconds(30)) }
             guard !Task.isCancelled, let self else { return }
             perform(keeper.settled(heldTop: keeper.held.flatMap { self.measuredTop($0.id) }))
         }

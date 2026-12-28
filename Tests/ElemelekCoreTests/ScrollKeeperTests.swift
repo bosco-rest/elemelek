@@ -213,6 +213,28 @@ struct ScrollKeeperTests {
         #expect(k.settled(heldTop: 500) == .to(450))
     }
 
+    /// The row says where it went before the list's height shows the older messages. Going as far as the old height lets
+    /// would lose sight of the row, and the growth would then be added on top.
+    @Test func olderMessagesDoNotSendTheViewToTheOldEndFirst() {
+        var k = keeper(rows: ten, at: 250)
+        _ = k.rowsChanged((0..<20).map { "x\($0)" } + ten)
+        #expect(k.rowMoved("d", top: 2300) == .none)
+        #expect(k.scrolled(to: G(offset: 250, content: 3000, viewport: 300)) == .to(2250))
+    }
+
+    /// The window got so low that the row being read is under its edge: the list would not keep it laid out there.
+    @Test func lowerWindowHoldsARowThatIsStillInView() {
+        var k = Keeper()
+        _ = k.rowsChanged(["a", "tall", "c", "d"])
+        _ = k.scrolled(to: G(offset: 1000, content: 1400, viewport: 400))
+        _ = k.settled(heldTop: nil)
+        for (id, top) in [("a", 0.0), ("tall", 100), ("c", 800), ("d", 900)] { _ = k.rowMoved(id, top: top) }
+        scroll(&k, to: 450, content: 1400, viewport: 400)
+        #expect(k.held == Keeper.Held(id: "c", top: 350))
+        _ = k.scrolled(to: G(offset: 450, content: 1400, viewport: 300))
+        #expect(k.held == Keeper.Held(id: "tall", top: -350))
+    }
+
     @Test func deletedRowHandsOverToANeighbour() {
         var k = keeper(rows: ten, at: 250)
         #expect(k.rowsChanged(ten.filter { $0 != "d" }) == .none)
