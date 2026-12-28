@@ -43,7 +43,10 @@ public struct ScrollKeeper<ID: Hashable & Sendable>: Sendable {
     public private(set) var held: Held?
     /// Sizes changed a moment ago: until `settled`, the list may still be moving things by itself, and what moves is
     /// put back rather than taken for the reader's doing.
-    public private(set) var unsettled = false
+    public private(set) var unsettled = false { didSet { if unsettled { choosing = false } } }
+    /// The reader has just scrolled, and rows laid out for it may still turn out to be the first in view. At any other
+    /// time a row laid out for the first time is the list's doing, and does not become the one being read.
+    private var choosing = false
 
     private var geometry: Geometry?
     /// The first row of the list as last told.
@@ -72,6 +75,7 @@ public struct ScrollKeeper<ID: Hashable & Sendable>: Sendable {
         // Still following, yet not at the end: a message came while the hand was on the wheel.
         if followsEnd { return .toEnd }
         hold()
+        choosing = !unsettled
         return .none
     }
 
@@ -99,7 +103,7 @@ public struct ScrollKeeper<ID: Hashable & Sendable>: Sendable {
         // have just changed.
         if readerScrolls || !unsettled, let old {
             if new.isAtEnd { follow() } else if new.offset < old.offset { followsEnd = false }
-            if !followsEnd, !unsettled { hold() }
+            if !followsEnd, !unsettled { hold(); choosing = true }
             return unsettled ? restore() : .none
         }
         return restore()
@@ -117,7 +121,7 @@ public struct ScrollKeeper<ID: Hashable & Sendable>: Sendable {
         }
         if !unsettled {
             // Rows are laid out a moment after a scroll stops: this one may be the first in view.
-            guard before != nil else { hold(); return .none }
+            if before == nil, choosing { hold(); return .none }
             unsettled = true
         }
         return id == held?.id ? restore() : .none

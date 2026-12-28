@@ -201,6 +201,18 @@ struct ScrollKeeperTests {
         #expect(k.held == Keeper.Held(id: "c", top: 10))
     }
 
+    /// Things looked settled, yet the list was not done: a row of older messages laid out only now, where the reader's row
+    /// was, is not what they read. Nobody scrolled.
+    @Test func rowLaidOutLateDoesNotTakeThePlaceOfTheOneBeingRead() {
+        var k = keeper(rows: ten, at: 250)
+        _ = k.rowsChanged(["x", "y"] + ten)
+        #expect(k.settled(heldTop: 300) == .none)
+        _ = k.rowMoved("y", top: 260)
+        #expect(k.held == Keeper.Held(id: "d", top: 50))
+        #expect(k.unsettled, "where the row went is still to be found out")
+        #expect(k.settled(heldTop: 500) == .to(450))
+    }
+
     @Test func deletedRowHandsOverToANeighbour() {
         var k = keeper(rows: ten, at: 250)
         #expect(k.rowsChanged(ten.filter { $0 != "d" }) == .none)
