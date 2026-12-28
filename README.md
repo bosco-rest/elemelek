@@ -41,6 +41,12 @@ The script builds with SwiftPM and assembles an ad-hoc signed app bundle. There 
 scripts/make-dmg.sh          # .build/Elemelek.app -> .build/Elemelek.dmg
 ```
 
+```sh
+scripts/make-icon.sh         # Resources/icon*.svg -> the app icon (needs Chrome and Xcode 26)
+```
+
+The drawn icon is committed, so a normal build does not need this step.
+
 ## Releases
 
 [`build.yml`](.github/workflows/build.yml) builds every push to `main` and every pull request.
@@ -55,7 +61,7 @@ Sources/Elemelek/      app: models, views, Matrix SDK glue, Keychain session
 Sources/ElemelekCore/  pure logic with no UI or SDK: Markdown blocks, syntax highlighting, link finding, settings
 Tests/                 tests for the core (`swift test`)
 Resources/             app icon, localizations, Fluent Emoji graphics
-scripts/               bundling: app and DMG
+scripts/               bundling: app and DMG; drawing the app icon
 .github/               CI and releases
 ```
 

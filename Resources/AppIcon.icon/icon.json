@@ -1,0 +1,18 @@
+{
+  "fill" : { "solid" : "srgb:0.27451,0.44706,0.96471,1.00000" },
+  "groups" : [
+    {
+      "layers" : [ { "glass" : false, "image-name" : "bird.png", "name" : "bird" } ],
+      "shadow" : { "kind" : "none", "opacity" : 0 },
+      "specular" : false,
+      "translucency" : { "enabled" : false, "value" : 0 }
+    },
+    {
+      "layers" : [ { "glass" : false, "image-name" : "background.png", "name" : "background" } ],
+      "shadow" : { "kind" : "none", "opacity" : 0 },
+      "specular" : false,
+      "translucency" : { "enabled" : false, "value" : 0 }
+    }
+  ],
+  "supported-platforms" : { "squares" : [ "macOS" ] }
+}
