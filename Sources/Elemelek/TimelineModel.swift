@@ -97,6 +97,8 @@ final class TimelineModel: Identifiable {
     var pageTick = 0
     var attachments: [Attachment] = []
     var sending = false
+    /// The newest message sent from this window, by row ID; the view goes to it wherever the reader was.
+    private(set) var lastSent: String?
 
     private var itemIDs: [String: EventOrTransactionId] = [:]
     private var imageSources: [String: MediaSource] = [:]
@@ -295,6 +297,10 @@ final class TimelineModel: Identifiable {
             }
         }
         rebuildRows()
+        // A local echo has no event ID yet; a message of ours from another device has one, and does not count.
+        if let last = entries.last(where: { $0.row != nil }), last.row?.isOwn == true, case .transactionId = last.eventID {
+            lastSent = last.id
+        }
         markRead()
         itemIDs = [:]; imageSources = [:]; mediaSources = [:]; thumbSources = [:]
         for en in entries where !en.id.isEmpty {

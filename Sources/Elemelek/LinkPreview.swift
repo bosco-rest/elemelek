@@ -59,6 +59,9 @@ actor LinkPreviewer {
         return result
     }
 
+    /// Puts a preview in the cache, so that nothing is fetched for it; tests show previews without a network this way.
+    func remember(_ preview: LinkPreview) { cache[preview.url] = CachedPreview(preview: preview, expiresAt: nil) }
+
     func image(_ url: URL) async -> NSImage? {
         if let hit = imageCache.object(forKey: url as NSURL) { return hit }
         if let t = inflightImages[url] { return await t.value }

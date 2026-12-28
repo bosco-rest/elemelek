@@ -72,58 +72,57 @@ struct TimelineList: View {
     @Environment(\.zoomFactor) var zoom
     @Bindable var tl: TimelineModel
     let inThread: Bool
-    @State private var position = ScrollPosition(idType: String.self)
-    /// Starts true: a short room never scrolls, so the change that would set it might never come.
-    @State private var nearTop = true
-    @State private var pageAnchor: String?
-    /// Follows new messages while the reader is at the bottom; scrolling up to read history lets go.
-    @State private var pinned = true
+    /// Keeps the view at the newest message, or at the row being read in history.
+    @State private var holder = ScrollHolder()
 
-    /// Lazy, so only rows near the viewport hold views and layers; pictures reserve their size up front
-    /// so rows keep their height while loading, and the bottom anchor holds.
+    private static let space = "conversation"
+
+    /// Lazy, so only rows near the viewport hold views and layers. The list only guesses the height of the others, and
+    /// pictures and previews change it as they load; `holder` keeps the reader's place through all of that.
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                top
-                ForEach(Array(tl.rows.enumerated()), id: \.element.id) { i, r in
-                    let first = MessageGrouping.showsHeader(current: r, previous: i > 0 ? tl.rows[i - 1] : nil)
-                    MessageRow(tl: tl, row: r, showHeader: first, inThread: inThread)
-                        .padding(.top, first ? 14 : 2)
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    top
+                    ForEach(Array(tl.rows.enumerated()), id: \.element.id) { i, r in
+                        let first = MessageGrouping.showsHeader(current: r, previous: i > 0 ? tl.rows[i - 1] : nil)
+                        MessageRow(tl: tl, row: r, showHeader: first, inThread: inThread)
+                            .padding(.top, first ? 14 : 2)
+                            .background(ScrollHolderMarker(holder: holder, id: r.id))
+                            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.space)).minY } action: {
+                                tellOfOlder()
+                                holder.rowMoved(r.id, top: $0)
+                            }
+                            .onAppear { tellOfOlder(); holder.rowAppeared(r.id) }
+                            .onDisappear { holder.rowGone(r.id) }
+                    }
                 }
+                .padding(.horizontal, inThread ? 14 : 20).padding(.bottom, 12)
+                .background(ScrollHolderAnchor(holder: holder))
+                .coordinateSpace(.named(Self.space))
             }
-            .scrollTargetLayout()
-            .padding(.horizontal, inThread ? 14 : 20).padding(.bottom, 12)
+            .onChange(of: holder.wanted) { _, row in if let row { proxy.scrollTo(row.id, anchor: .top) } }
         }
-        .scrollPosition($position)
-        .defaultScrollAnchor(.bottom, for: .initialOffset)
-        .defaultScrollAnchor(.bottom, for: .sizeChanges)
         .background(Theme.background)
-        .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y < 300 } action: { nearTop = $1 }
-        .onScrollGeometryChange(for: ScrollPin.Geometry.self) {
-            ScrollPin.Geometry(offsetY: $0.contentOffset.y, contentHeight: $0.contentSize.height,
-                               viewportHeight: $0.containerSize.height, zoom: zoom)
-        } action: { old, new in pinned = ScrollPin.next(wasPinned: pinned, old: old, new: new) }
-        // A new message at the end (someone else's or our own): show it, unless the reader is up in history.
-        .onChange(of: tl.rows.last?.id) { _, last in
-            guard pinned, last != nil else { return }
-            withAnimation(.easeOut(duration: 0.2)) { position.scrollTo(edge: .bottom) }
-        }
-        .task(id: PageKey(nearTop: nearTop, tick: tl.pageTick)) {
-            // Let the jump back to the anchor land first, so the offset says where the reader really is.
+        .onScrollPhaseChange { _, phase in holder.readerScrolls(phase != .idle && phase != .animating) }
+        .onChange(of: tl.rows.map(\.id), initial: true) { _, ids in holder.rowsChanged(ids) }
+        .onChange(of: tl.lastSent) { holder.sent() }
+        .onChange(of: zoom, initial: true) { holder.zoom = zoom }
+        .task(id: PageKey(nearTop: holder.nearTop, tick: tl.pageTick)) {
+            // Let the older messages of the last page land first, so the offset says where the reader really is.
             // After a failed page, wait longer each time; after a few, leave it to the "Try again" link.
             guard let wait = PageRetry.delay(afterFailures: tl.pageFailures) else { return }
-            try? await Task.sleep(for: .milliseconds(wait))
-            guard !Task.isCancelled, nearTop, !tl.hitStart else { return }
-            pageAnchor = tl.rows.first?.id
+            // In short steps, each a turn of the main thread: when it is busy, one sleep would be over before the list
+            // had its turn to lay those messages out, and a page nobody scrolled for would be asked for.
+            for _ in 0..<10 where !Task.isCancelled { try? await Task.sleep(for: .milliseconds(wait / 10)) }
+            guard !Task.isCancelled, holder.nearTop, !tl.hitStart else { return }
             await tl.loadMore()
         }
-        // Older messages land above, a moment after the page call returns. Keep the row that was on top in
-        // place, so the spinner leaves the screen and the next page waits for the reader to scroll up again.
-        .onChange(of: tl.rows.first?.id) { _, first in
-            guard let a = pageAnchor, first != a else { return }
-            pageAnchor = nil
-            position.scrollTo(id: a, anchor: .top)
-        }
+    }
+
+    /// Rows of a new page report where they are before `onChange` tells that the page came; the holder must know first.
+    private func tellOfOlder() {
+        if holder.oldest != tl.rows.first?.id { holder.rowsChanged(tl.rows.map(\.id)) }
     }
 
     private struct PageKey: Equatable { var nearTop: Bool; var tick: Int }
