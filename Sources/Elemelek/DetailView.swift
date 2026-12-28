@@ -112,7 +112,9 @@ struct TimelineList: View {
             // Let the older messages of the last page land first, so the offset says where the reader really is.
             // After a failed page, wait longer each time; after a few, leave it to the "Try again" link.
             guard let wait = PageRetry.delay(afterFailures: tl.pageFailures) else { return }
-            try? await Task.sleep(for: .milliseconds(wait))
+            // In short steps, each a turn of the main thread: when it is busy, one sleep would be over before the list
+            // had its turn to lay those messages out, and a page nobody scrolled for would be asked for.
+            for _ in 0..<10 where !Task.isCancelled { try? await Task.sleep(for: .milliseconds(wait / 10)) }
             guard !Task.isCancelled, holder.nearTop, !tl.hitStart else { return }
             await tl.loadMore()
         }

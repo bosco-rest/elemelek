@@ -81,6 +81,8 @@ final class FakeTimelineState {
     var pageDiffDelay = Duration.milliseconds(30)
     var failPages = false
     var pagesAsked = 0
+    /// Pages asked for whose messages have not been handed over yet.
+    var pagesUnderWay = 0
     var sent = 0
     /// What the message sent as the nth says: the SDK's own content object cannot be read back.
     var ownBody: (Int) -> String = { n in (1...6).map { "My own message \(n), line \($0)." }.joined(separator: "\n") }
@@ -110,13 +112,14 @@ final class FakeTimeline: Timeline, @unchecked Sendable {
 
     override func paginateBackwards(numEvents: UInt16) async throws -> Bool {
         let s = state
-        let (delay, after) = await MainActor.run { s.pagesAsked += 1; return (s.pageDelay, s.pageDiffDelay) }
-        try await Task.sleep(for: delay)
+        let (delay, after) = await MainActor.run { s.pagesAsked += 1; s.pagesUnderWay += 1; return (s.pageDelay, s.pageDiffDelay) }
+        // The SDK's calls run on when the task that made them is cancelled, as SwiftUI does to `.task` when its id changes.
+        await Task.detached { try? await Task.sleep(for: delay) }.value
         return try await MainActor.run {
-            if s.failPages { throw URLError(.notConnectedToInternet) }
-            guard !s.older.isEmpty else { return true }
+            if s.failPages { s.pagesUnderWay -= 1; throw URLError(.notConnectedToInternet) }
+            guard !s.older.isEmpty else { s.pagesUnderWay -= 1; return true }
             let page = s.older.removeFirst()
-            Task { @MainActor in try? await Task.sleep(for: after); s.prepend(page) }
+            Task { @MainActor in try? await Task.sleep(for: after); s.prepend(page); s.pagesUnderWay -= 1 }
             return s.older.isEmpty
         }
     }

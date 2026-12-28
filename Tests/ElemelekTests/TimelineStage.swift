@@ -44,12 +44,13 @@ final class TimelineStage {
 
     func wait(_ ms: Int) async { try? await Task.sleep(for: .milliseconds(ms)) }
 
-    /// Waits until nothing has moved for a while: longer than any delay of the fakes.
+    /// Waits until nothing has moved for a while and no page is under way: on a busy machine a page can take longer than
+    /// the while.
     func rest() async {
         var last = "", still = 0
         for _ in 0..<200 where still < 12 {
             await wait(50)
-            still = summary == last ? still + 1 : 0
+            still = summary == last && state.pagesUnderWay == 0 ? still + 1 : 0
             last = summary
         }
     }
