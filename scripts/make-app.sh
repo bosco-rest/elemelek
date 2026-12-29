@@ -7,7 +7,7 @@ swift build -c "$CONFIG" --product Elemelek
 APP=.build/Elemelek.app
 rm -rf "$APP" && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp ".build/$CONFIG/Elemelek" "$APP/Contents/MacOS/Elemelek"
-cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+cp Resources/AppIcon.icns Resources/Assets.car "$APP/Contents/Resources/"
 cp -R Resources/en.lproj Resources/pl.lproj Resources/Icons Resources/Faces Resources/FluentSAS Resources/Emoji "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -17,6 +17,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>CFBundleExecutable</key><string>Elemelek</string>
 <key>CFBundleName</key><string>Elemelek</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
+<key>CFBundleIconName</key><string>AppIcon</string>
 <key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundleLocalizations</key><array><string>en</string><string>pl</string></array>
 <key>CFBundlePackageType</key><string>APPL</string>
